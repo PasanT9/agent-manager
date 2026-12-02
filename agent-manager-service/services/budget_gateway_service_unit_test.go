@@ -132,7 +132,7 @@ func TestBudgetGatewayService_CreatedGoesToEveryEgressGatewayOfTheOrganization(t
 	assert.JSONEq(t, `"0192f4c1-1111-7000-8000-00000000000b"`, string(envelope.Payload["budgetId"]))
 	assert.JSONEq(t, `"2026-06-03T05:00:00.000123Z"`, string(envelope.Payload["updatedAt"]), "UTC")
 	assert.JSONEq(t, `{
-		"apiVersion": "gateway.api-platform.wso2.com/v1",
+		"apiVersion": "gateway.api-platform.choreolabs.com/v1",
 		"kind": "Budget",
 		"metadata": {"name": "support-llm-monthly", "annotations": {"gateway.api-platform.wso2.com/org-id": "wso2"}},
 		"spec": {
