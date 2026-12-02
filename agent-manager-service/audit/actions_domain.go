@@ -159,6 +159,10 @@ const (
 	ActionGatewaySetIdentityProvider    Action = "gateway:set-identity-provider"
 	ActionGatewayRemoveIdentityProvider Action = "gateway:remove-identity-provider"
 	ActionGatewayPushManifest           Action = "gateway:push-manifest"
+	// A gateway reporting its model price file, and the budgets it holds. Both
+	// arrive on the internal server, authenticated by the gateway's key.
+	ActionGatewayPushPricing   Action = "gateway:push-pricing"
+	ActionGatewaySyncResources Action = "gateway:sync-resources"
 
 	// A gateway's startup sync: fetching its deployments, secrets resolved, and
 	// asking which artifacts still exist.
@@ -183,6 +187,13 @@ const (
 	ActionMonitorStop    Action = "monitor:stop"
 	ActionMonitorRerun   Action = "monitor:rerun"
 	ActionMonitorRunFail Action = "monitor:run-failed"
+
+	// Budgets cap what LLM traffic may spend. A block budget refuses requests, so
+	// changing or removing one changes what the gateways let through.
+	ActionBudgetCreate Action = "budget:create"
+	ActionBudgetUpdate Action = "budget:update"
+	ActionBudgetDelete Action = "budget:delete"
+	ActionBudgetImport Action = "budget:import"
 
 	// System-initiated work. Recorded when it changes state, not on every tick.
 	ActionSystemAgentIdentityProvisioned Action = "system:agent-identity-provisioned"
@@ -221,6 +232,7 @@ const (
 	ResourceShadowConnection  = "shadow-connection"
 	ResourceShadowFinding     = "shadow-finding"
 	ResourceBuildToken        = "build-token"
+	ResourceBudget            = "budget"
 )
 
 // class, severity and permitted detail keys next to the action itself keeps the
@@ -633,6 +645,22 @@ func init() {
 		"policyCount": KindCount,
 	})
 
+	// A gateway reporting its model price file: how many models the push held and
+	// what it changed in the catalog. Recorded even when refused.
+	Register(ActionGatewayPushPricing, ClassConfig, SeverityInfo)
+	RegisterDetailSchema(ActionGatewayPushPricing, map[string]FieldKind{
+		"modelCount":   KindCount,
+		"addedCount":   KindCount,
+		"updatedCount": KindCount,
+	})
+	// A gateway pushing the budgets it holds: how many resources the push held and
+	// how many were refused.
+	Register(ActionGatewaySyncResources, ClassConfig, SeverityInfo)
+	RegisterDetailSchema(ActionGatewaySyncResources, map[string]FieldKind{
+		"resourceCount": KindCount,
+		"failedCount":   KindCount,
+	})
+
 	// A read of deployment content that carries upstream secrets, so a notice
 	// like ActionAPIKeySync. Runs once per gateway process start.
 	Register(ActionDeploymentSync, ClassRead, SeverityNotice)
@@ -701,6 +729,30 @@ func init() {
 		"agentName":   KindName,
 		"runId":       KindIdentifier,
 		"reason":      KindName,
+	})
+
+	// Budgets. The limit and what happens at it are what an auditor asks about, so
+	// they are recorded; the amount is not a secret. Deleting one lifts its limit.
+	budgetFields := map[string]FieldKind{
+		"budgetName": KindName,
+		"period":     KindEnum,
+		"action":     KindEnum,
+	}
+	Register(ActionBudgetCreate, ClassConfig, SeverityInfo)
+	RegisterDetailSchema(ActionBudgetCreate, budgetFields)
+	Register(ActionBudgetUpdate, ClassConfig, SeverityInfo)
+	RegisterDetailSchema(ActionBudgetUpdate, budgetFields)
+	Register(ActionBudgetDelete, ClassConfig, SeverityNotice)
+	RegisterDetailSchema(ActionBudgetDelete, map[string]FieldKind{
+		"budgetName": KindName,
+	})
+	Register(ActionBudgetImport, ClassConfig, SeverityNotice)
+	RegisterDetailSchema(ActionBudgetImport, map[string]FieldKind{
+		"onExisting":   KindEnum,
+		"dryRun":       KindFlag,
+		"createdCount": KindCount,
+		"updatedCount": KindCount,
+		"skippedCount": KindCount,
 	})
 
 	Register(ActionSystemAgentIdentityProvisioned, ClassCredential, SeverityNotice)

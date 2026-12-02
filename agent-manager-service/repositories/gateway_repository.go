@@ -301,7 +301,7 @@ func (r *GatewayRepo) buildFilterQuery(filters GatewayFilterOptions) *gorm.DB {
 
 // Delete soft-deletes a gateway with organization isolation (sets deleted_at).
 // Soft delete does not trigger FK ON DELETE CASCADE, so active tokens are
-// revoked and its deployments and status rows are removed explicitly here, except UNDEPLOYED status
+// revoked and its deployments, status rows and pushed budgets are removed explicitly here, except UNDEPLOYED status
 // rows of a finished undeploy (nothing owed): they are kept with no deployment so the user's undeploy
 // outlives the gateway. Other child tables (environment mappings, identity providers) are left in place and
 // must be filtered by gateways.deleted_at at the read site.
@@ -346,6 +346,13 @@ func (r *GatewayRepo) Delete(gatewayID, ouID string) error {
 		// gateway that no longer exists.
 		if err := tx.Where("gateway_uuid = ? AND ou_id = ?", gatewayID, ouID).
 			Delete(&models.Deployment{}).Error; err != nil {
+			return err
+		}
+
+		// The budgets the gateway pushed are its own; with the cascade gone they would stay
+		// listed, read-only, for a gateway that no longer exists. Their usage rows go with them.
+		if err := tx.Where("gateway_id = ? AND ou_id = ? AND origin = ?", gatewayID, ouID, models.BudgetOriginGateway).
+			Delete(&models.Budget{}).Error; err != nil {
 			return err
 		}
 

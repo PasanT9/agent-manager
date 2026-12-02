@@ -325,7 +325,7 @@ func (c *websocketController) readLoop(conn *ws.Connection) {
 
 		// Dispatch message to ack handler
 		if c.ackHandler != nil && len(msg) > 0 {
-			c.ackHandler.HandleMessage(conn.GatewayID, msg)
+			c.ackHandler.HandleMessage(conn.GatewayID, msg, conn.SendJSON)
 		}
 	}
 }

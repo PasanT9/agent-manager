@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -49,6 +50,9 @@ type GatewayInternalController interface {
 	CheckArtifactsExist(w http.ResponseWriter, r *http.Request)
 	GetApplications(w http.ResponseWriter, r *http.Request)
 	PushGatewayManifest(w http.ResponseWriter, r *http.Request)
+	GetBudgets(w http.ResponseWriter, r *http.Request)
+	SyncGatewayResources(w http.ResponseWriter, r *http.Request)
+	PushPricing(w http.ResponseWriter, r *http.Request)
 }
 
 type gatewayInternalController struct {
@@ -56,6 +60,9 @@ type gatewayInternalController struct {
 	gatewayInternalService *services.GatewayInternalAPIService
 	apiKeyRepo             repositories.APIKeyRepository
 	aiApplicationRepo      repositories.AIApplicationRepository
+	budgetGateways         services.BudgetGatewayService
+	resourceSync           services.GatewayResourceSyncService
+	pricing                services.PricingService
 }
 
 // NewGatewayInternalController creates a new gateway internal controller
@@ -64,12 +71,18 @@ func NewGatewayInternalController(
 	gatewayInternalService *services.GatewayInternalAPIService,
 	apiKeyRepo repositories.APIKeyRepository,
 	aiApplicationRepo repositories.AIApplicationRepository,
+	budgetGateways services.BudgetGatewayService,
+	resourceSync services.GatewayResourceSyncService,
+	pricing services.PricingService,
 ) GatewayInternalController {
 	return &gatewayInternalController{
 		gatewayService:         gatewayService,
 		gatewayInternalService: gatewayInternalService,
 		apiKeyRepo:             apiKeyRepo,
 		aiApplicationRepo:      aiApplicationRepo,
+		budgetGateways:         budgetGateways,
+		resourceSync:           resourceSync,
+		pricing:                pricing,
 	}
 }
 
@@ -579,4 +592,172 @@ func (c *gatewayInternalController) PushGatewayManifest(w http.ResponseWriter, r
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// maxGatewayResourcesBytes bounds a pushed list of resources, which is the gateway's complete list on connect.
+const maxGatewayResourcesBytes = 8 << 20
+
+// GetBudgets handles GET /api/internal/v1/budgets: the control-plane budgets the authenticated
+// gateway enforces, in the form budget events carry. A gateway reads them when it connects, keeps
+// the copies with the newer updatedAt and drops the control-plane budgets not listed. A gateway
+// that is not an egress gateway gets an empty list.
+func (c *gatewayInternalController) GetBudgets(w http.ResponseWriter, r *http.Request) {
+	identity, ok := c.authenticateGateway(w, r, "internal-read")
+	if !ok {
+		return
+	}
+	c.getBudgets(w, r, identity)
+}
+
+func (c *gatewayInternalController) getBudgets(w http.ResponseWriter, r *http.Request, identity gatewayIdentity) {
+	budgets, err := c.budgetGateways.ForGateway(r.Context(), identity.OUID, identity.ID)
+	if err != nil {
+		if errors.Is(err, utils.ErrGatewayNotFound) {
+			http.Error(w, "Gateway not found", http.StatusNotFound)
+			return
+		}
+		logger.GetLogger(r.Context()).Error("Failed to list budgets for gateway", "gatewayId", identity.ID, "error", err)
+		http.Error(w, "Failed to list budgets", http.StatusInternalServerError)
+		return
+	}
+	utils.WriteSuccessResponse(w, http.StatusOK, budgets)
+}
+
+// SyncGatewayResources handles POST /api/internal/v1/gateways/{gatewayId}/resources. A gateway pushes
+// the budgets it created through its own API the way it pushes its artifacts: each one after a
+// create or update, a deletion when one is deleted, and its complete list on connect.
+func (c *gatewayInternalController) SyncGatewayResources(w http.ResponseWriter, r *http.Request) {
+	identity, ok := c.authenticateGatewayPush(w, r, "sync-resources")
+	if !ok {
+		return
+	}
+	c.syncGatewayResources(w, r, identity)
+}
+
+func (c *gatewayInternalController) syncGatewayResources(w http.ResponseWriter, r *http.Request, identity gatewayIdentity) {
+	log := logger.GetLogger(r.Context())
+	var req models.GatewayResourcesRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxGatewayResourcesBytes)).Decode(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "Gateway resources are too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "Invalid gateway resources", http.StatusBadRequest)
+		}
+		log.Warn("Refused gateway resource sync", "gatewayId", identity.ID)
+		return
+	}
+
+	// Recorded after the fact, as the manifest push is: the gateway retries, so refusing the push
+	// when the trail is unavailable would gain nothing.
+	resp, err := c.resourceSync.Sync(r.Context(), identity.ID, identity.OUID, req)
+	failedCount := 0
+	if resp != nil {
+		failedCount = resp.Failed
+	}
+	audit.Record(
+		r.Context(), audit.ActionGatewaySyncResources,
+		audit.Org(identity.OUID),
+		audit.Resource(audit.ResourceGateway, identity.ID),
+		audit.SurfaceOpt(audit.SurfaceInternal),
+		audit.Actor(audit.ActorGateway, identity.ID, ""),
+		audit.AuthMethod("api-key"),
+		audit.Detail("resourceCount", len(req.Resources)+len(req.Deleted)),
+		audit.Detail("failedCount", failedCount),
+		audit.Result(err),
+	)
+	if err != nil {
+		if errors.Is(err, utils.ErrGatewayNotFound) {
+			http.Error(w, "Gateway not found", http.StatusNotFound)
+			return
+		}
+		log.Error("Failed to sync gateway resources", "gatewayId", identity.ID, "error", err)
+		http.Error(w, "Failed to sync gateway resources", http.StatusInternalServerError)
+		return
+	}
+	utils.WriteSuccessResponse(w, http.StatusOK, resp)
+}
+
+// PushPricing handles POST /api/internal/v1/gateways/{gatewayId}/pricing. A gateway sends its model
+// price file after it connects; its organization's catalog takes it: new models are added and
+// changed prices replace the stored ones, so the last push wins.
+func (c *gatewayInternalController) PushPricing(w http.ResponseWriter, r *http.Request) {
+	identity, ok := c.authenticateGatewayPush(w, r, "push-pricing")
+	if !ok {
+		return
+	}
+	c.pushPricing(w, r, identity)
+}
+
+func (c *gatewayInternalController) pushPricing(w http.ResponseWriter, r *http.Request, identity gatewayIdentity) {
+	log := logger.GetLogger(r.Context())
+	record := func(saved services.PricingSaved, err error) {
+		audit.Record(
+			r.Context(), audit.ActionGatewayPushPricing,
+			audit.Org(identity.OUID),
+			audit.Resource(audit.ResourceGateway, identity.ID),
+			audit.SurfaceOpt(audit.SurfaceInternal),
+			audit.Actor(audit.ActorGateway, identity.ID, ""),
+			audit.AuthMethod("api-key"),
+			audit.Detail("modelCount", saved.Sent),
+			audit.Detail("addedCount", saved.Added),
+			audit.Detail("updatedCount", saved.Updated),
+			audit.Result(err),
+		)
+	}
+
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, services.PricingMaxBodyBytes))
+	if err != nil {
+		// A refused push is recorded too.
+		record(services.PricingSaved{}, err)
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "Gateway pricing is too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "Invalid gateway pricing", http.StatusBadRequest)
+		}
+		log.Warn("Refused gateway pricing", "gatewayId", identity.ID)
+		return
+	}
+
+	saved, err := c.pricing.Save(r.Context(), identity.OUID, body)
+	record(saved, err)
+	if err != nil {
+		if errors.Is(err, utils.ErrInvalidPricing) {
+			log.Warn("Refused gateway pricing", "gatewayId", identity.ID, "reason", err.Error())
+			utils.WriteErrorResponseWithReason(w, http.StatusBadRequest, err.Error(), "", utils.ErrCodeInvalidPricing)
+			return
+		}
+		log.Error("Failed to store gateway pricing", "gatewayId", identity.ID, "error", err)
+		http.Error(w, "Failed to store gateway pricing", http.StatusInternalServerError)
+		return
+	}
+	log.Info("Stored gateway pricing", "gatewayId", identity.ID, "models", saved.Sent, "skipped", saved.Skipped,
+		"added", saved.Added, "updated", saved.Updated)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// authenticateGatewayPush authenticates a gateway's push to /gateways/{gatewayId}/..., which must be
+// for the gateway the key belongs to. A valid key used for another gateway is recorded apart from an
+// invalid one: it is a stronger signal.
+func (c *gatewayInternalController) authenticateGatewayPush(
+	w http.ResponseWriter, r *http.Request, operation string,
+) (gatewayIdentity, bool) {
+	gatewayID := r.PathValue("gatewayId")
+	if gatewayID == "" {
+		http.Error(w, "Gateway ID is required", http.StatusBadRequest)
+		return gatewayIdentity{}, false
+	}
+	identity, ok := c.authenticateGateway(w, r, operation)
+	if !ok {
+		return gatewayIdentity{}, false
+	}
+	if identity.ID != gatewayID {
+		logger.GetLogger(r.Context()).Warn("Gateway token does not match gateway",
+			"operation", operation, "gatewayId", utils.SanitizeForLog(gatewayID), "tokenGatewayId", identity.ID)
+		recordGatewayAuthFailure(r, "gateway-id-mismatch", identity.ID)
+		http.Error(w, "Gateway token does not match gateway ID", http.StatusForbidden)
+		return gatewayIdentity{}, false
+	}
+	return identity, true
 }

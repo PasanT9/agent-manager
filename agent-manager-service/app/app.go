@@ -390,6 +390,14 @@ func Run(authProvider occlient.AuthProvider, secretProvider secretmanagersvc.Pro
 		os.Exit(1)
 	}
 
+	// Writes the spend and cost totals gateways report. Started unconditionally: it holds nothing
+	// until a gateway reports.
+	budgetUsageCtx, budgetUsageCancel := context.WithCancel(backgroundCtx)
+	if err := dependencies.BudgetUsage.Start(budgetUsageCtx); err != nil {
+		slog.Error("failed to start budget usage writer", "error", err)
+		os.Exit(1)
+	}
+
 	reconcileWorkerCtx, reconcileWorkerCancel := context.WithCancel(backgroundCtx)
 	if err := dependencies.ReconcileWorker.Start(reconcileWorkerCtx); err != nil {
 		slog.Error("failed to start reconcile worker", "error", err)
@@ -488,6 +496,12 @@ func Run(authProvider occlient.AuthProvider, secretProvider secretmanagersvc.Pro
 		deploymentTimeoutSweeperCancel()
 		if err := dependencies.DeploymentTimeoutSweeper.Stop(); err != nil {
 			slog.Error("error stopping deployment timeout sweeper", "error", err)
+		}
+
+		// Writes the totals it holds before the database goes away.
+		budgetUsageCancel()
+		if err := dependencies.BudgetUsage.Stop(); err != nil {
+			slog.Error("error stopping budget usage writer", "error", err)
 		}
 
 		reconcileWorkerCancel()
@@ -653,6 +667,7 @@ func startEvents(ctx context.Context, deps *wiring.AppParams) <-chan struct{} {
 			{"event bus", deps.EventBus.Setup},
 			{"event dispatcher", deps.EventDispatcher.Start},
 			{"monitor alerting", deps.MonitorAlerts.Start},
+			{"budget warnings", deps.BudgetWarnings.Start},
 		}
 		for _, step := range steps {
 			for {
@@ -699,6 +714,9 @@ func stopEvents(deps *wiring.AppParams) {
 	}
 	if err := deps.MonitorAlerts.Stop(); err != nil {
 		slog.Error("Failed to stop the monitor alerting", "error", err)
+	}
+	if err := deps.BudgetWarnings.Stop(); err != nil {
+		slog.Error("Failed to stop the budget warnings", "error", err)
 	}
 	if publisher, ok := deps.EventPublisher.(*events.AsyncPublisher); ok {
 		publisher.Stop()

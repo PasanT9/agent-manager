@@ -30,6 +30,8 @@ import (
 type DeploymentAckHandler struct {
 	deploymentRepo repositories.DeploymentRepository
 	afterLive      repositories.AfterLiveFunc
+	// handlers take the other message types a gateway sends (budget.usage), by type.
+	handlers map[string]GatewayMessageHandler
 }
 
 // NewDeploymentAckHandler creates a new deployment ack handler. afterLive runs in the ack's transaction when a row
@@ -41,9 +43,20 @@ func NewDeploymentAckHandler(deploymentRepo repositories.DeploymentRepository, a
 	}
 }
 
+// RegisterMessageHandler hands a gateway's messages of msgType to handler, beside deployment.ack. It
+// is called while the application is wired, before any gateway connects.
+func (h *DeploymentAckHandler) RegisterMessageHandler(msgType string, handler GatewayMessageHandler) {
+	if h.handlers == nil {
+		h.handlers = map[string]GatewayMessageHandler{}
+	}
+	h.handlers[msgType] = handler
+}
+
 // HandleMessage parses a raw WebSocket message and processes it if it's a known event type.
-// Returns true if the message was handled, false if it was unrecognized.
-func (h *DeploymentAckHandler) HandleMessage(gatewayID string, data []byte) bool {
+// Returns true if the message was handled, false if it was unrecognized. reply answers the gateway
+// on the connection the message came from (nil: no reply possible); handlers that answer, such as
+// cost.report, use it, and it is never a broadcast.
+func (h *DeploymentAckHandler) HandleMessage(gatewayID string, data []byte, reply GatewayReply) bool {
 	var msg models.GatewayMessage
 	if err := json.Unmarshal(data, &msg); err != nil {
 		slog.Warn("DeploymentAckHandler: failed to parse gateway message", "gatewayID", utils.SanitizeForLog(gatewayID), "error", utils.SanitizeForLog(err.Error()))
@@ -55,6 +68,10 @@ func (h *DeploymentAckHandler) HandleMessage(gatewayID string, data []byte) bool
 		h.handleDeploymentAck(gatewayID, msg.Payload)
 		return true
 	default:
+		if handler, ok := h.handlers[msg.Type]; ok {
+			handler.HandleGatewayMessage(context.Background(), gatewayID, msg.Payload, reply)
+			return true
+		}
 		slog.Debug("DeploymentAckHandler: unhandled message type", "gatewayID", utils.SanitizeForLog(gatewayID), "type", utils.SanitizeForLog(msg.Type))
 		return false
 	}
