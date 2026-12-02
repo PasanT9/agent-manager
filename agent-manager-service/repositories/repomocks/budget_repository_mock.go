@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/wso2/agent-manager/agent-manager-service/models"
+	"github.com/wso2/agent-manager/agent-manager-service/repositories"
 )
 
 // BudgetRepositoryMock is a mock implementation of repositories.BudgetRepository.
@@ -33,6 +34,9 @@ import (
 //			},
 //			ListForGatewayFunc: func(ctx context.Context, ouID string) ([]models.Budget, error) {
 //				panic("mock out the ListForGateway method")
+//			},
+//			SearchFunc: func(ctx context.Context, ouID string, search repositories.BudgetSearch) ([]models.Budget, int64, error) {
+//				panic("mock out the Search method")
 //			},
 //			TakenNamesFunc: func(ctx context.Context, ouID string, names []string) ([]string, error) {
 //				panic("mock out the TakenNames method")
@@ -64,6 +68,9 @@ type BudgetRepositoryMock struct {
 
 	// ListForGatewayFunc mocks the ListForGateway method.
 	ListForGatewayFunc func(ctx context.Context, ouID string) ([]models.Budget, error)
+
+	// SearchFunc mocks the Search method.
+	SearchFunc func(ctx context.Context, ouID string, search repositories.BudgetSearch) ([]models.Budget, int64, error)
 
 	// TakenNamesFunc mocks the TakenNames method.
 	TakenNamesFunc func(ctx context.Context, ouID string, names []string) ([]string, error)
@@ -121,6 +128,15 @@ type BudgetRepositoryMock struct {
 			// OuID is the ouID argument value.
 			OuID string
 		}
+		// Search holds details about calls to the Search method.
+		Search []struct {
+			// Ctx is the ctx argument value.
+			Ctx context.Context
+			// OuID is the ouID argument value.
+			OuID string
+			// Search is the search argument value.
+			Search repositories.BudgetSearch
+		}
 		// TakenNames holds details about calls to the TakenNames method.
 		TakenNames []struct {
 			// Ctx is the ctx argument value.
@@ -144,6 +160,7 @@ type BudgetRepositoryMock struct {
 	lockGet                       sync.RWMutex
 	lockList                      sync.RWMutex
 	lockListForGateway            sync.RWMutex
+	lockSearch                    sync.RWMutex
 	lockTakenNames                sync.RWMutex
 	lockUpdate                    sync.RWMutex
 }
@@ -373,6 +390,46 @@ func (mock *BudgetRepositoryMock) ListForGatewayCalls() []struct {
 	mock.lockListForGateway.RLock()
 	calls = mock.calls.ListForGateway
 	mock.lockListForGateway.RUnlock()
+	return calls
+}
+
+// Search calls SearchFunc.
+func (mock *BudgetRepositoryMock) Search(ctx context.Context, ouID string, search repositories.BudgetSearch) ([]models.Budget, int64, error) {
+	if mock.SearchFunc == nil {
+		panic("BudgetRepositoryMock.SearchFunc: method is nil but BudgetRepository.Search was just called")
+	}
+	callInfo := struct {
+		Ctx    context.Context
+		OuID   string
+		Search repositories.BudgetSearch
+	}{
+		Ctx:    ctx,
+		OuID:   ouID,
+		Search: search,
+	}
+	mock.lockSearch.Lock()
+	mock.calls.Search = append(mock.calls.Search, callInfo)
+	mock.lockSearch.Unlock()
+	return mock.SearchFunc(ctx, ouID, search)
+}
+
+// SearchCalls gets all the calls that were made to Search.
+// Check the length with:
+//
+//	len(mockedBudgetRepository.SearchCalls())
+func (mock *BudgetRepositoryMock) SearchCalls() []struct {
+	Ctx    context.Context
+	OuID   string
+	Search repositories.BudgetSearch
+} {
+	var calls []struct {
+		Ctx    context.Context
+		OuID   string
+		Search repositories.BudgetSearch
+	}
+	mock.lockSearch.RLock()
+	calls = mock.calls.Search
+	mock.lockSearch.RUnlock()
 	return calls
 }
 

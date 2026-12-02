@@ -18,9 +18,11 @@ package repositories
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -55,9 +57,30 @@ type BudgetRepository interface {
 	Delete(ctx context.Context, ouID, name string) error
 	// List returns the organization's budgets of every origin, ordered by name.
 	List(ctx context.Context, ouID string) ([]models.Budget, error)
+	// Search returns the organization's budgets that match, ordered by display name ignoring
+	// case, then by name, and how many match before paging.
+	Search(ctx context.Context, ouID string, search BudgetSearch) ([]models.Budget, int64, error)
 	// ListForGateway returns the organization's control-plane budgets, ordered by name.
 	ListForGateway(ctx context.Context, ouID string) ([]models.Budget, error)
 }
+
+// BudgetSearch narrows and pages a budget search. An empty field does not narrow.
+type BudgetSearch struct {
+	// Text is contained, ignoring case, in the name, the display name or a label. Lowercase.
+	Text string
+	// Status is the budget's status.
+	Status string
+	// Labels are all on the budget.
+	Labels []string
+	// Naming are each named by a filter or exemption of the budget.
+	Naming []BudgetRef
+	// Limit is the page size and Offset the matches skipped; a Limit of 0 returns every match.
+	Limit, Offset int
+}
+
+// BudgetRef is a value a budget's filters or exemptions can name. A project is also named by a
+// filter or exemption of that project's agent.
+type BudgetRef struct{ Type, ID string }
 
 type budgetRepository struct {
 	db *gorm.DB
@@ -196,6 +219,76 @@ func (r *budgetRepository) ListForGateway(ctx context.Context, ouID string) ([]m
 		return nil, fmt.Errorf("failed to list control-plane budgets: %w", err)
 	}
 	return budgetsFromRows(rows), nil
+}
+
+func (r *budgetRepository) Search(ctx context.Context, ouID string, search BudgetSearch) ([]models.Budget, int64, error) {
+	var rows []budgetRow
+	var total int64
+	if search.Limit > 0 {
+		q, err := r.matching(ctx, ouID, search)
+		if err != nil {
+			return nil, 0, err
+		}
+		if err := q.Count(&total).Error; err != nil {
+			return nil, 0, fmt.Errorf("failed to count budgets: %w", err)
+		}
+	}
+	q, err := r.matching(ctx, ouID, search)
+	if err != nil {
+		return nil, 0, err
+	}
+	// Compared byte by byte, so the order does not depend on the database's collation.
+	q = q.Order(`LOWER(display_name) COLLATE "C", name COLLATE "C"`)
+	if search.Limit > 0 {
+		q = q.Limit(search.Limit).Offset(search.Offset)
+	}
+	if err := q.Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("failed to search budgets: %w", err)
+	}
+	if search.Limit == 0 {
+		total = int64(len(rows))
+	}
+	return budgetsFromRows(rows), total, nil
+}
+
+// matching is a query of the organization's budgets that match search, before order and paging.
+func (r *budgetRepository) matching(ctx context.Context, ouID string, search BudgetSearch) (*gorm.DB, error) {
+	q := r.db.WithContext(ctx).Model(&budgetRow{}).Where("ou_id = ?", ouID)
+	if search.Status != "" {
+		q = q.Where("status = ?", search.Status)
+	}
+	if len(search.Labels) > 0 {
+		labels, err := json.Marshal(search.Labels)
+		if err != nil {
+			return nil, fmt.Errorf("failed to encode the labels searched for: %w", err)
+		}
+		q = q.Where("labels @> ?::jsonb", string(labels))
+	}
+	for _, ref := range search.Naming {
+		wanted := []map[string]string{{"type": ref.Type, "id": ref.ID}}
+		if ref.Type == models.BudgetTypeProject {
+			wanted = append(wanted, map[string]string{"project": ref.ID})
+		}
+		var conditions []string
+		var args []interface{}
+		for _, w := range wanted {
+			element, err := json.Marshal([]map[string]string{w})
+			if err != nil {
+				return nil, fmt.Errorf("failed to encode the filter searched for: %w", err)
+			}
+			conditions = append(conditions, "filters @> ?::jsonb", "exemptions @> ?::jsonb")
+			args = append(args, string(element), string(element))
+		}
+		q = q.Where("("+strings.Join(conditions, " OR ")+")", args...)
+	}
+	if search.Text != "" {
+		pattern := containsPattern(search.Text)
+		like := " LIKE ? ESCAPE '" + likeEscape + "'"
+		q = q.Where("(LOWER(name)"+like+" OR LOWER(display_name)"+like+
+			" OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS label WHERE LOWER(label)"+like+"))",
+			pattern, pattern, pattern)
+	}
+	return q, nil
 }
 
 // maxInList bounds the values of one IN list, well under PostgreSQL's 65535 bind parameters.

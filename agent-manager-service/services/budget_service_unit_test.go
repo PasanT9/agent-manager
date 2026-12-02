@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,6 +73,7 @@ type budgetFixture struct {
 	apiKeys  *repomocks.APIKeyRepositoryMock
 
 	budgets   map[string]*models.Budget
+	searches  []repositories.BudgetSearch // what the database was asked to search
 	usageRows []models.BudgetUsage
 	providers []string
 	projects  []string
@@ -139,6 +141,28 @@ func newBudgetFixture(t *testing.T) *budgetFixture {
 			}
 			sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 			return out, nil
+		},
+		// The database narrows a search; this store returns every budget, in the list's order, and
+		// cuts the page asked for.
+		SearchFunc: func(_ context.Context, _ string, search repositories.BudgetSearch) ([]models.Budget, int64, error) {
+			f.searches = append(f.searches, search)
+			out := make([]models.Budget, 0, len(f.budgets))
+			for _, b := range f.budgets {
+				out = append(out, *b)
+			}
+			sort.Slice(out, func(i, j int) bool {
+				x, y := strings.ToLower(out[i].Configuration.DisplayName), strings.ToLower(out[j].Configuration.DisplayName)
+				if x != y {
+					return x < y
+				}
+				return out[i].Name < out[j].Name
+			})
+			total := int64(len(out))
+			if search.Limit > 0 {
+				start := min(search.Offset, len(out))
+				out = out[start:min(start+search.Limit, len(out))]
+			}
+			return out, total, nil
 		},
 		TakenNamesFunc: func(_ context.Context, _ string, names []string) ([]string, error) {
 			taken := []string{}
@@ -697,56 +721,45 @@ func TestBudgetService_List(t *testing.T) {
 		return got
 	}
 
-	t.Run("sorted by display name ignoring case, then name", func(t *testing.T) {
+	last := func() repositories.BudgetSearch { return f.searches[len(f.searches)-1] }
+
+	// What each parameter matches, and the order, are the database's: TestBudgetList_OnTheDatabase.
+	t.Run("asks the database to narrow, order and page", func(t *testing.T) {
+		got := list(t, BudgetListQuery{
+			Filters: []string{"llmProvider:openai", "agent:returns-bot"}, Labels: []string{"finance"},
+			Search: "  CEILING ", Status: "inactive", Limit: 2, Offset: 1,
+		})
+		assert.Equal(t, repositories.BudgetSearch{
+			Text: "ceiling", Status: "inactive", Labels: []string{"finance"},
+			Naming: []repositories.BudgetRef{{Type: "llmProvider", ID: "openai"}, {Type: "agent", ID: "returns-bot"}},
+			Limit:  2, Offset: 1,
+		}, last())
+		assert.Equal(t, int32(4), got.Total, "the database's count")
+		assert.Equal(t, []string{"shop-project", "shop-agent"}, names(got), "the database's page")
+	})
+
+	t.Run("the page size defaults to 20", func(t *testing.T) {
 		got := list(t, BudgetListQuery{})
-		assert.Equal(t, []string{"api-platform-openai", "shop-project", "shop-agent", "org-ceiling"}, names(got),
-			"API Platform..., Online shop, online shop returns bot, Organization ceiling")
-		assert.Equal(t, int32(4), got.Total)
-		assert.Equal(t, int32(20), got.Limit, "the page size defaults to 20")
+		assert.Equal(t, repositories.BudgetSearch{Limit: 20}, last())
+		assert.Equal(t, int32(20), got.Limit)
+		assert.Len(t, got.Budgets, 4)
 	})
 
-	t.Run("filters", func(t *testing.T) {
-		tests := []struct {
-			name    string
-			filters []string
-			want    []string
-		}{
-			{"project, also by its agent filters", []string{"project:online-shop"}, []string{"shop-project", "shop-agent"}},
-			{"agent counts its project's budgets", []string{"agent:online-shop/returns-bot"}, []string{"shop-project", "shop-agent"}},
-			{"another agent of the project", []string{"agent:online-shop/other-bot"}, []string{"shop-project"}},
-			{"llm provider", []string{"llmProvider:openai"}, []string{"api-platform-openai"}},
-			{"an exemption names it too", []string{"apiKey:ci-key"}, []string{"shop-project"}},
-			{"all must match", []string{"project:online-shop", "apiKey:ci-key"}, []string{"shop-project"}},
-			{"no match", []string{"llmProvider:mistral"}, []string{}},
+	t.Run("an agent of a project is matched here, and paged after", func(t *testing.T) {
+		got := list(t, BudgetListQuery{Filters: []string{"agent:online-shop/returns-bot", "apiKey:ci-key"}, Limit: 1, Offset: 1})
+		assert.Equal(t, repositories.BudgetSearch{Naming: []repositories.BudgetRef{{Type: "apiKey", ID: "ci-key"}}}, last(),
+			"the agent is not the database's, and neither are the pages then")
+		assert.Equal(t, int32(2), got.Total, "the shop project's budget and the agent's")
+		assert.Equal(t, []string{"shop-agent"}, names(got))
+		assert.Equal(t, []string{"shop-project"}, names(list(t, BudgetListQuery{Filters: []string{"agent:online-shop/other-bot"}})))
+	})
+
+	t.Run("text no budget can hold is not asked for", func(t *testing.T) {
+		asked := len(f.searches)
+		for _, q := range []BudgetListQuery{{Search: "a\x00b"}, {Labels: []string{"\xff"}}, {Filters: []string{"project:a\x00b"}}} {
+			assert.Empty(t, list(t, q).Budgets)
 		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				assert.Equal(t, tt.want, names(list(t, BudgetListQuery{Filters: tt.filters})))
-			})
-		}
-	})
-
-	t.Run("search matches name, display name and label ignoring case", func(t *testing.T) {
-		assert.Equal(t, []string{"org-ceiling"}, names(list(t, BudgetListQuery{Search: "CEILING"})))
-		assert.Equal(t, []string{"api-platform-openai"}, names(list(t, BudgetListQuery{Search: "finance"})))
-		assert.Equal(t, []string{"shop-project", "shop-agent"}, names(list(t, BudgetListQuery{Search: "online shop"})))
-	})
-
-	t.Run("labels must all be present", func(t *testing.T) {
-		assert.Equal(t, []string{"api-platform-openai"}, names(list(t, BudgetListQuery{Labels: []string{"finance", "ai"}})))
-		assert.Empty(t, names(list(t, BudgetListQuery{Labels: []string{"finance", "shop"}})))
-	})
-
-	t.Run("status", func(t *testing.T) {
-		assert.Equal(t, []string{"shop-agent"}, names(list(t, BudgetListQuery{Status: "inactive"})))
-		assert.Len(t, names(list(t, BudgetListQuery{Status: "active"})), 3)
-	})
-
-	t.Run("pages after sorting", func(t *testing.T) {
-		got := list(t, BudgetListQuery{Limit: 2, Offset: 1})
-		assert.Equal(t, []string{"shop-project", "shop-agent"}, names(got))
-		assert.Equal(t, int32(4), got.Total, "total counts every match")
-		assert.Empty(t, names(list(t, BudgetListQuery{Limit: 2, Offset: 10})))
+		assert.Len(t, f.searches, asked)
 	})
 
 	t.Run("refuses bad parameters", func(t *testing.T) {
@@ -767,6 +780,18 @@ func TestBudgetService_List(t *testing.T) {
 			assert.Equal(t, utils.ErrCodeValidation, be.Code, name)
 		}
 	})
+}
+
+func TestBudgetService_ListFailureIsReturned(t *testing.T) {
+	f := newBudgetFixture(t)
+	boom := errors.New("database down")
+	f.repo.SearchFunc = func(context.Context, string, repositories.BudgetSearch) ([]models.Budget, int64, error) {
+		return nil, 0, boom
+	}
+
+	_, err := f.svc.List(context.Background(), budgetOU, budgetOrg, BudgetListQuery{})
+
+	assert.ErrorIs(t, err, boom)
 }
 
 func TestBudgetService_ListLimitReached(t *testing.T) {
@@ -1185,8 +1210,4 @@ func TestParseBudgetListFilters_Environment(t *testing.T) {
 	got, err := parseBudgetListFilters([]string{"environment:production"})
 	require.Nil(t, err)
 	assert.Equal(t, []budgetListFilter{{typ: "environment", id: "production"}}, got)
-
-	c := &models.BudgetConfig{Filters: []models.BudgetFilter{{Type: "environment", ID: ptr("production")}}}
-	assert.True(t, budgetMatches(c, got))
-	assert.False(t, budgetMatches(c, []budgetListFilter{{typ: "environment", id: "staging"}}))
 }

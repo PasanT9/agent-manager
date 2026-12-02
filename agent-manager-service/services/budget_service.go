@@ -274,31 +274,44 @@ func (s *budgetService) List(ctx context.Context, ouID, orgHandle string, q Budg
 		return nil, invalidBudget("search", msgQuery)
 	}
 	search := strings.ToLower(strings.TrimSpace(q.Search))
-	// An organization has at most a few hundred budgets, so they are filtered here rather than
-	// with JSON queries.
-	all, err := s.budgetRepo.List(ctx, ouID)
+	if unstorableQuery(search, q.Labels, matchers) {
+		return spec.NewBudgetListResponse([]spec.Budget{}, 0, limit, offset), nil // no budget holds such text
+	}
+	query := repositories.BudgetSearch{Text: search, Labels: q.Labels}
+	if q.Status == models.BudgetStatusActive || q.Status == models.BudgetStatusInactive {
+		query.Status = q.Status
+	}
+	// agent:<project>/<agent> has rules of its own (budgetCountsAgent) and limitReached needs this
+	// period's spend: the database narrows by the rest, and these and the pages are applied here.
+	var agents []budgetListFilter
+	for _, f := range matchers {
+		if f.typ == models.BudgetTypeAgent && strings.Contains(f.id, "/") {
+			agents = append(agents, f)
+		} else {
+			query.Naming = append(query.Naming, repositories.BudgetRef{Type: f.typ, ID: f.id})
+		}
+	}
+	pageHere := len(agents) > 0 || q.Status == budgetListStatusLimitReached
+	if !pageHere {
+		query.Limit, query.Offset = int(limit), int(offset)
+	}
+	found, count, err := s.budgetRepo.Search(ctx, ouID, query)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list budgets: %w", err)
 	}
-	matched := make([]*models.Budget, 0, len(all))
-	for i := range all {
-		c := &all[i].Configuration
-		if !budgetMatches(c, matchers) || !budgetHasLabels(c, q.Labels) || !budgetSearchMatches(&all[i], search) {
-			continue
+	matched := make([]*models.Budget, 0, len(found))
+	for i := range found {
+		if budgetCountsAgents(&found[i].Configuration, agents) {
+			matched = append(matched, &found[i])
 		}
-		if (q.Status == models.BudgetStatusActive || q.Status == models.BudgetStatusInactive) && c.Status != q.Status {
-			continue
-		}
-		matched = append(matched, &all[i])
 	}
-	// Ordered by the name people see, so pages are stable.
-	sort.SliceStable(matched, func(a, b int) bool {
-		x, y := strings.ToLower(matched[a].Configuration.DisplayName), strings.ToLower(matched[b].Configuration.DisplayName)
-		if x != y {
-			return x < y
+	if !pageHere {
+		page, err := s.responses(ctx, ouID, orgHandle, matched)
+		if err != nil {
+			return nil, err
 		}
-		return matched[a].Name < matched[b].Name
-	})
+		return spec.NewBudgetListResponse(page, int32(count), limit, offset), nil //nolint:gosec // bounded by the organization's budgets
+	}
 	if q.Status == budgetListStatusLimitReached {
 		// Needs this period's spend: read for every match, then paged.
 		resps, err := s.responses(ctx, ouID, orgHandle, matched)
@@ -322,6 +335,15 @@ func (s *budgetService) List(ctx context.Context, ouID, orgHandle string, q Budg
 		return nil, err
 	}
 	return spec.NewBudgetListResponse(page, total, limit, offset), nil
+}
+
+// unstorableQuery reports whether the search text, a label or a filter asked for holds text no
+// budget can, which the database refuses as a parameter.
+func unstorableQuery(search string, labels []string, filters []budgetListFilter) bool {
+	if utils.HasUnstorableText(search) || slices.ContainsFunc(labels, utils.HasUnstorableText) {
+		return true
+	}
+	return slices.ContainsFunc(filters, func(f budgetListFilter) bool { return utils.HasUnstorableText(f.id) })
 }
 
 // response is a budget as the API returns it, with its spend this period.
@@ -628,32 +650,6 @@ func describeBudgets(names []string) string {
 	return fmt.Sprintf("%s and %d more", strings.Join(names[:maxNamedBudgets], ", "), len(names)-maxNamedBudgets)
 }
 
-// budgetSearchMatches reports whether the budget's name, display name or one of its labels
-// contains the search text (lowercase); an empty search matches every budget.
-func budgetSearchMatches(b *models.Budget, search string) bool {
-	if search == "" ||
-		strings.Contains(strings.ToLower(b.Name), search) ||
-		strings.Contains(strings.ToLower(b.Configuration.DisplayName), search) {
-		return true
-	}
-	for _, l := range b.Configuration.Labels {
-		if strings.Contains(strings.ToLower(l), search) {
-			return true
-		}
-	}
-	return false
-}
-
-// budgetHasLabels reports whether the budget has every label asked for (AND).
-func budgetHasLabels(cfg *models.BudgetConfig, labels []string) bool {
-	for _, want := range labels {
-		if !slices.Contains(cfg.Labels, want) {
-			return false
-		}
-	}
-	return true
-}
-
 // budgetLimitReached reports whether a budget with one shared limit has spent up to the point it
 // acts at this period. A split budget has a limit per value, so it never does.
 func budgetLimitReached(b *spec.Budget) bool {
@@ -687,37 +683,16 @@ func parseBudgetListFilters(filters []string) ([]budgetListFilter, *BudgetError)
 	return out, nil
 }
 
-// budgetMatches reports whether the budget's filters or exemptions name every list filter's value.
-func budgetMatches(c *models.BudgetConfig, filters []budgetListFilter) bool {
-	for _, f := range filters {
-		if !budgetNames(c, f) {
+// budgetCountsAgents reports whether the budget counts every agent asked for, each an
+// agent:<project>/<agent> list filter.
+func budgetCountsAgents(c *models.BudgetConfig, agents []budgetListFilter) bool {
+	for _, f := range agents {
+		project, agent, _ := strings.Cut(f.id, "/")
+		if !budgetCountsAgent(c, project, agent) {
 			return false
 		}
 	}
 	return true
-}
-
-// budgetNames reports whether a filter or exemption of the budget names the list filter's value;
-// a project is also named by an agent filter or exemption of that project. An id-less filter (any
-// value) names no value.
-func budgetNames(c *models.BudgetConfig, f budgetListFilter) bool {
-	// agent:<project>/<agent>: the budgets that count that agent's usage, those naming it, or
-	// naming its project and no agent.
-	if project, agent, ok := strings.Cut(f.id, "/"); ok && f.typ == models.BudgetTypeAgent {
-		return budgetCountsAgent(c, project, agent)
-	}
-	is := func(p *string) bool { return p != nil && *p == f.id }
-	for _, x := range c.Filters {
-		if (x.Type == f.typ && is(x.ID)) || (f.typ == models.BudgetTypeProject && is(x.Project)) {
-			return true
-		}
-	}
-	for _, x := range c.Exemptions {
-		if (x.Type == f.typ && is(x.ID)) || (f.typ == models.BudgetTypeProject && is(x.Project)) {
-			return true
-		}
-	}
-	return false
 }
 
 // budgetCountsAgent reports whether the budget names the agent, or names the agent's project

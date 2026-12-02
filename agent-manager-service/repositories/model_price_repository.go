@@ -137,11 +137,16 @@ func equalPtr(a, b *string) bool {
 // likeEscape is the escape character of a search's LIKE pattern.
 const likeEscape = "!"
 
+// containsPattern is the LIKE pattern, escaped with likeEscape, of the values that contain text.
+func containsPattern(text string) string {
+	escaped := strings.NewReplacer(likeEscape, likeEscape+likeEscape, "%", likeEscape+"%", "_", likeEscape+"_").Replace(text)
+	return "%" + escaped + "%"
+}
+
 func (r *modelPriceRepository) filtered(ctx context.Context, ouID string, f ModelPriceFilter) *gorm.DB {
 	q := r.db.WithContext(ctx).Model(&models.ModelPrice{}).Where("ou_id = ?", ouID)
 	if search := strings.ToLower(strings.TrimSpace(f.Search)); search != "" {
-		escaped := strings.NewReplacer(likeEscape, likeEscape+likeEscape, "%", likeEscape+"%", "_", likeEscape+"_").Replace(search)
-		q = q.Where("LOWER(model) LIKE ? ESCAPE '"+likeEscape+"'", "%"+escaped+"%")
+		q = q.Where("LOWER(model) LIKE ? ESCAPE '"+likeEscape+"'", containsPattern(search))
 	}
 	if provider := strings.TrimSpace(f.Provider); provider != "" {
 		q = q.Where("provider = ?", provider)
