@@ -55,10 +55,6 @@ func monthlyBudget(origin models.BudgetOrigin) *models.Budget {
 			Labels:   []string{"finops"},
 		},
 	}
-	if origin == models.BudgetOriginGateway {
-		gw := budgetBothGW.UUID
-		b.GatewayID = &gw
-	}
 	return b
 }
 

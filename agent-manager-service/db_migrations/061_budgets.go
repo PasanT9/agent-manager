@@ -18,27 +18,37 @@ package dbmigrations
 
 import "gorm.io/gorm"
 
-// Budgets cap LLM spend per period. A budget is the Budget kind stored whole; its usage
-// rows hold the running totals gateways report, one per limit and period. A usage row belongs to a budget of its own organization: it
+// Budgets cap LLM spend per period. A budget is one row, a column for each field of the Budget
+// kind (its lists as jsonb); its usage rows hold the running totals gateways report, one per limit and period. A usage row belongs to a budget of its own organization: it
 // references the budget by (ou_id, budget_id), as in amp-2.x.
 var migration061 = migration{
-	ID: 60,
+	ID: 61,
 	Migrate: func(db *gorm.DB) error {
 		return db.Exec(`CREATE TABLE IF NOT EXISTS budgets (
  id UUID PRIMARY KEY,
  ou_id TEXT NOT NULL,
  name VARCHAR(255) NOT NULL,
  origin VARCHAR(16) NOT NULL,
- gateway_id UUID REFERENCES gateways(uuid) ON DELETE CASCADE,
- configuration JSONB NOT NULL,
+ display_name VARCHAR(255) NOT NULL,
+ description TEXT,
+ status VARCHAR(16) NOT NULL,
+ limit_amount VARCHAR(16) NOT NULL,
+ limit_period VARCHAR(8) NOT NULL,
+ limit_action VARCHAR(8) NOT NULL,
+ limit_block_at INTEGER,
+ split_by_type VARCHAR(32),
+ split_by_expression TEXT,
+ filters JSONB NOT NULL DEFAULT '[]',
+ exemptions JSONB NOT NULL DEFAULT '[]',
+ thresholds JSONB,
+ channels JSONB,
+ labels JSONB NOT NULL DEFAULT '[]',
  created_by VARCHAR(255),
  created_at TIMESTAMPTZ NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
  CONSTRAINT uq_budgets_ou_name UNIQUE (ou_id, name),
  CONSTRAINT uq_budgets_ou_id UNIQUE (ou_id, id),
- CONSTRAINT chk_budgets_origin CHECK (origin IN ('control_plane', 'gateway_api')),
- CONSTRAINT chk_budgets_gateway CHECK ((origin = 'gateway_api') = (gateway_id IS NOT NULL)));
- CREATE INDEX IF NOT EXISTS idx_budgets_gateway_id ON budgets(gateway_id);
+ CONSTRAINT chk_budgets_origin CHECK (origin IN ('control_plane', 'gateway_api')));
  CREATE TABLE IF NOT EXISTS budget_usages (
  budget_id UUID NOT NULL,
  budget_usage_id UUID NOT NULL,

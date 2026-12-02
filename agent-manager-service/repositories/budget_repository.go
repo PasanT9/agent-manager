@@ -46,16 +46,14 @@ type BudgetRepository interface {
 	CreateManyForControlPlane(ctx context.Context, creates []*models.Budget, updates []*models.Budget) error
 	// TakenNames returns which of names a budget of the organization holds.
 	TakenNames(ctx context.Context, ouID string, names []string) ([]string, error)
-	// SaveForGateway stores a budget a gateway pushed, matched by name: it updates the gateway's
-	// earlier copy, keeping its ID and the fields the control plane owns (display name,
-	// description, warnings), or creates it. budget.ID is set to the stored budget's ID. It reports
-	// false, storing nothing, when another budget (a control-plane one or another gateway's) holds
-	// the name.
+	// SaveForGateway stores a budget a gateway pushed, matched by name: it updates the earlier
+	// gateway-made budget of that name, whichever gateway made it, keeping its ID and the
+	// fields the control plane owns (display name, description, warnings), or creates it.
+	// budget.ID is set to the stored budget's ID. It reports false, storing nothing, when a
+	// control-plane budget holds the name.
 	SaveForGateway(ctx context.Context, budget *models.Budget) (bool, error)
-	// DeleteForGateway deletes the gateway's budgets with the given names.
-	DeleteForGateway(ctx context.Context, ouID string, gatewayID uuid.UUID, names []string) error
-	// DeleteForGatewayExcept deletes the gateway's budgets whose name is not in keep.
-	DeleteForGatewayExcept(ctx context.Context, ouID string, gatewayID uuid.UUID, keep []string) error
+	// DeleteGatewayBudgets deletes the organization's gateway-made budgets with the given names.
+	DeleteGatewayBudgets(ctx context.Context, ouID string, names []string) error
 	// Get returns the organization's budget named name, or utils.ErrBudgetNotFound.
 	Get(ctx context.Context, ouID, name string) (*models.Budget, error)
 	// Update replaces a budget's configuration and touches its updated_at. It returns
@@ -119,7 +117,8 @@ func createBudget(tx *gorm.DB, budget *models.Budget) error {
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	budget.CreatedAt, budget.UpdatedAt = now, now
-	inserted, err := insertIfAbsent(tx, budget)
+	row := newBudgetRow(budget)
+	inserted, err := insertIfAbsent(tx, &row)
 	if err != nil {
 		return fmt.Errorf("failed to create budget %q: %w", budget.Name, err)
 	}
@@ -133,7 +132,7 @@ func (r *budgetRepository) TakenNames(ctx context.Context, ouID string, names []
 	taken := []string{}
 	for chunk := range slices.Chunk(names, maxInList) {
 		var found []string
-		if err := r.db.WithContext(ctx).Model(&models.Budget{}).
+		if err := r.db.WithContext(ctx).Model(&budgetRow{}).
 			Where("ou_id = ? AND name IN ?", ouID, chunk).Pluck("name", &found).Error; err != nil {
 			return nil, fmt.Errorf("failed to check budget names: %w", err)
 		}
@@ -155,7 +154,8 @@ func (r *budgetRepository) SaveForGateway(ctx context.Context, budget *models.Bu
 		}
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		budget.CreatedAt, budget.UpdatedAt = now, now
-		inserted, err := insertIfAbsent(tx, budget)
+		row := newBudgetRow(budget)
+		inserted, err := insertIfAbsent(tx, &row)
 		if err != nil {
 			return fmt.Errorf("failed to create budget %q: %w", budget.Name, err)
 		}
@@ -164,8 +164,9 @@ func (r *budgetRepository) SaveForGateway(ctx context.Context, budget *models.Bu
 			return nil
 		}
 
-		// The name is taken: update it only if it is this gateway's budget.
-		var existing models.Budget
+		// The name is taken: update it if a gateway made it, whichever gateway. A control-plane
+		// budget holding the name refuses it.
+		var existing budgetRow
 		err = tx.Where("ou_id = ? AND name = ?", budget.OUID, budget.Name).Take(&existing).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
@@ -173,16 +174,16 @@ func (r *budgetRepository) SaveForGateway(ctx context.Context, budget *models.Bu
 		if err != nil {
 			return fmt.Errorf("failed to read budget %q: %w", budget.Name, err)
 		}
-		if existing.Origin != models.BudgetOriginGateway || existing.GatewayID == nil ||
-			budget.GatewayID == nil || *existing.GatewayID != *budget.GatewayID {
+		if existing.Origin != models.BudgetOriginGateway {
 			return nil
 		}
 		// The gateway owns what it enforces; the control plane owns what gateways never get, so
 		// its display name, description and warnings are kept.
-		budget.Configuration.DisplayName = existing.Configuration.DisplayName
-		budget.Configuration.Description = existing.Configuration.Description
-		budget.Configuration.Warnings = existing.Configuration.Warnings
-		budget.ID, budget.CreatedAt = existing.ID, existing.CreatedAt
+		kept := existing.budget()
+		budget.Configuration.DisplayName = kept.Configuration.DisplayName
+		budget.Configuration.Description = kept.Configuration.Description
+		budget.Configuration.Warnings = kept.Configuration.Warnings
+		budget.ID, budget.CreatedAt = kept.ID, kept.CreatedAt
 		if err := updateBudget(tx, budget); err != nil {
 			return err
 		}
@@ -192,39 +193,11 @@ func (r *budgetRepository) SaveForGateway(ctx context.Context, budget *models.Bu
 	return stored, err
 }
 
-func (r *budgetRepository) DeleteForGateway(ctx context.Context, ouID string, gatewayID uuid.UUID, names []string) error {
+func (r *budgetRepository) DeleteGatewayBudgets(ctx context.Context, ouID string, names []string) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for chunk := range slices.Chunk(names, maxInList) {
-			if err := tx.Where("ou_id = ? AND origin = ? AND gateway_id = ? AND name IN ?",
-				ouID, models.BudgetOriginGateway, gatewayID, chunk).Delete(&models.Budget{}).Error; err != nil {
-				return fmt.Errorf("failed to delete gateway budgets: %w", err)
-			}
-		}
-		return nil
-	})
-}
-
-func (r *budgetRepository) DeleteForGatewayExcept(ctx context.Context, ouID string, gatewayID uuid.UUID, keep []string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// A NOT IN list of any length would hit the parameter limit, so the stale IDs are found
-		// here and deleted in chunks.
-		var current []struct {
-			ID   uuid.UUID
-			Name string
-		}
-		if err := tx.Model(&models.Budget{}).Select("id, name").
-			Where("ou_id = ? AND origin = ? AND gateway_id = ?", ouID, models.BudgetOriginGateway, gatewayID).
-			Scan(&current).Error; err != nil {
-			return fmt.Errorf("failed to list gateway budgets: %w", err)
-		}
-		stale := make([]uuid.UUID, 0, len(current))
-		for _, c := range current {
-			if !slices.Contains(keep, c.Name) {
-				stale = append(stale, c.ID)
-			}
-		}
-		for chunk := range slices.Chunk(stale, maxInList) {
-			if err := tx.Where("ou_id = ? AND id IN ?", ouID, chunk).Delete(&models.Budget{}).Error; err != nil {
+			if err := tx.Where("ou_id = ? AND origin = ? AND name IN ?",
+				ouID, models.BudgetOriginGateway, chunk).Delete(&budgetRow{}).Error; err != nil {
 				return fmt.Errorf("failed to delete gateway budgets: %w", err)
 			}
 		}
@@ -233,14 +206,15 @@ func (r *budgetRepository) DeleteForGatewayExcept(ctx context.Context, ouID stri
 }
 
 func (r *budgetRepository) Get(ctx context.Context, ouID, name string) (*models.Budget, error) {
-	var b models.Budget
-	err := r.db.WithContext(ctx).Where("ou_id = ? AND name = ?", ouID, name).Take(&b).Error
+	var row budgetRow
+	err := r.db.WithContext(ctx).Where("ou_id = ? AND name = ?", ouID, name).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, utils.ErrBudgetNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get budget %q: %w", name, err)
 	}
+	b := row.budget()
 	return &b, nil
 }
 
@@ -250,14 +224,14 @@ func (r *budgetRepository) Update(ctx context.Context, budget *models.Budget) er
 	})
 }
 
-// updateBudget replaces a budget's configuration and touches its updated_at in tx.
+// updateBudget replaces a budget's configuration columns and touches its updated_at in tx.
 func updateBudget(tx *gorm.DB, budget *models.Budget) error {
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	// The serializer stores the whole kind, named after budget.Name.
 	changed := *budget
 	changed.UpdatedAt = now
-	res := tx.Model(&models.Budget{}).Where("id = ? AND ou_id = ?", budget.ID, budget.OUID).
-		Select("configuration", "updated_at").Updates(&changed)
+	row := newBudgetRow(&changed)
+	res := tx.Model(&budgetRow{}).Where("id = ? AND ou_id = ?", budget.ID, budget.OUID).
+		Select(budgetConfigColumns).Updates(&row)
 	if res.Error != nil {
 		return fmt.Errorf("failed to update budget %q: %w", budget.Name, res.Error)
 	}
@@ -269,7 +243,7 @@ func updateBudget(tx *gorm.DB, budget *models.Budget) error {
 }
 
 func (r *budgetRepository) Delete(ctx context.Context, ouID, name string) error {
-	res := r.db.WithContext(ctx).Where("ou_id = ? AND name = ?", ouID, name).Delete(&models.Budget{})
+	res := r.db.WithContext(ctx).Where("ou_id = ? AND name = ?", ouID, name).Delete(&budgetRow{})
 	if res.Error != nil {
 		return fmt.Errorf("failed to delete budget %q: %w", name, res.Error)
 	}
@@ -280,20 +254,20 @@ func (r *budgetRepository) Delete(ctx context.Context, ouID, name string) error 
 }
 
 func (r *budgetRepository) List(ctx context.Context, ouID string) ([]models.Budget, error) {
-	rows := []models.Budget{}
+	var rows []budgetRow
 	if err := r.db.WithContext(ctx).Where("ou_id = ?", ouID).Order("name").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("failed to list budgets: %w", err)
 	}
-	return rows, nil
+	return budgetsFromRows(rows), nil
 }
 
 func (r *budgetRepository) ListForGateway(ctx context.Context, ouID string) ([]models.Budget, error) {
-	rows := []models.Budget{}
+	var rows []budgetRow
 	if err := r.db.WithContext(ctx).Where("ou_id = ? AND origin = ?", ouID, models.BudgetOriginControlPlane).
 		Order("name").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("failed to list control-plane budgets: %w", err)
 	}
-	return rows, nil
+	return budgetsFromRows(rows), nil
 }
 
 // maxInList bounds the values of one IN list, well under PostgreSQL's 65535 bind parameters.

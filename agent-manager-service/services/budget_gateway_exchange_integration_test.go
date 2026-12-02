@@ -250,7 +250,7 @@ func TestGatewayExchange_TwoOrganizationsStayIsolated(t *testing.T) {
 		clash := push(wso2, models.GatewayResourcesRequest{Resources: []models.GatewayResourceItem{item("dp-2", budgetDoc("support-llm-monthly", ""))}})
 		assert.Equal(t, models.GatewayResourceErrBudgetAlreadyExists, clash.Resources["dp-2"].Error)
 
-		// A complete push of one gateway removes only its own organization's leftovers.
+		// A complete push removes nothing: which gateway made a budget is not kept.
 		push(wso2, models.GatewayResourcesRequest{Complete: true})
 		names := func(org exchangeOrg) []string {
 			all, err := budgetRepo.List(ctx, org.ouID)
@@ -261,6 +261,11 @@ func TestGatewayExchange_TwoOrganizationsStayIsolated(t *testing.T) {
 			}
 			return out
 		}
+		assert.Equal(t, []string{"shop-weekly", "support-llm-monthly"}, names(wso2))
+		assert.Equal(t, []string{"shop-weekly", "support-llm-monthly"}, names(acme))
+
+		// A deletion the gateway reports removes only its own organization's budget of that name.
+		push(wso2, models.GatewayResourcesRequest{Deleted: []models.GatewayResourceItem{item("dp-3", budgetDoc("shop-weekly", ""))}})
 		assert.Equal(t, []string{"support-llm-monthly"}, names(wso2))
 		assert.Equal(t, []string{"shop-weekly", "support-llm-monthly"}, names(acme))
 

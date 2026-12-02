@@ -42,8 +42,7 @@ var syncGateway = &models.Gateway{
 type resourceSyncFixture struct {
 	svc     GatewayResourceSyncService
 	stored  map[string]*models.Budget
-	calls   []string // delete, save:<name>, keep
-	kept    []string
+	calls   []string // delete, save:<name>
 	lookups int
 }
 
@@ -53,24 +52,21 @@ func newResourceSyncFixture(t *testing.T) *resourceSyncFixture {
 	budgetRepo := &repomocks.BudgetRepositoryMock{
 		SaveForGatewayFunc: func(_ context.Context, b *models.Budget) (bool, error) {
 			f.calls = append(f.calls, "save:"+b.Name)
-			if old, taken := f.stored[b.Name]; taken && (old.GatewayID == nil || *old.GatewayID != *b.GatewayID) {
-				return false, nil
+			if old, taken := f.stored[b.Name]; taken && old.Origin != models.BudgetOriginGateway {
+				return false, nil // a control-plane budget holds the name
 			}
 			b.ID = uuid.NewSHA1(uuid.NameSpaceOID, []byte(b.Name))
 			c := *b
 			f.stored[b.Name] = &c
 			return true, nil
 		},
-		DeleteForGatewayFunc: func(_ context.Context, _ string, _ uuid.UUID, names []string) error {
+		DeleteGatewayBudgetsFunc: func(_ context.Context, _ string, names []string) error {
 			f.calls = append(f.calls, "delete")
 			for _, n := range names {
-				delete(f.stored, n)
+				if old, ok := f.stored[n]; ok && old.Origin == models.BudgetOriginGateway {
+					delete(f.stored, n)
+				}
 			}
-			return nil
-		},
-		DeleteForGatewayExceptFunc: func(_ context.Context, _ string, _ uuid.UUID, keep []string) error {
-			f.calls = append(f.calls, "keep")
-			f.kept = keep
 			return nil
 		},
 	}
@@ -121,7 +117,6 @@ func TestGatewayResourceSync_StoresGatewayBudgetsWithDefaults(t *testing.T) {
 	b := f.stored["shop-weekly"]
 	assert.Equal(t, models.BudgetOriginGateway, b.Origin)
 	assert.Equal(t, "ou-wso2", b.OUID, "the gateway's organization")
-	assert.Equal(t, syncGateway.UUID, *b.GatewayID)
 	assert.Empty(t, b.CreatedBy)
 	assert.Equal(t, "shop-weekly", b.Configuration.DisplayName, "a gateway budget has no display name: its name is shown")
 	assert.Equal(t, models.BudgetStatusActive, b.Configuration.Status)
@@ -132,9 +127,10 @@ func TestGatewayResourceSync_StoresGatewayBudgetsWithDefaults(t *testing.T) {
 	assert.Empty(t, b.Configuration.Exemptions)
 }
 
-func TestGatewayResourceSync_DeletionsThenSavesThenCompleteRemoval(t *testing.T) {
+func TestGatewayResourceSync_DeletionsThenSaves_ACompletePushRemovesNothing(t *testing.T) {
 	f := newResourceSyncFixture(t)
-	f.stored["old-daily"] = &models.Budget{Name: "old-daily", GatewayID: &syncGateway.UUID}
+	f.stored["old-daily"] = &models.Budget{Name: "old-daily", Origin: models.BudgetOriginGateway}
+	f.stored["unlisted"] = &models.Budget{Name: "unlisted", Origin: models.BudgetOriginGateway}
 
 	resp := f.sync(t, models.GatewayResourcesRequest{
 		Complete:  true,
@@ -142,13 +138,31 @@ func TestGatewayResourceSync_DeletionsThenSavesThenCompleteRemoval(t *testing.T)
 		Deleted:   []models.GatewayResourceItem{item("dp-0", budgetDoc("old-daily", ""))},
 	})
 
-	assert.Equal(t, []string{"delete", "save:shop-weekly", "save:support-weekly", "keep"}, f.calls)
-	assert.Equal(t, []string{"shop-weekly", "support-weekly"}, f.kept, "a complete push keeps only what it lists")
+	assert.Equal(t, []string{"delete", "save:shop-weekly", "save:support-weekly"}, f.calls,
+		"which gateway made a budget is not kept, so a complete push has nothing to remove")
 	assert.Equal(t, 3, resp.Total)
 	assert.Equal(t, 3, resp.Success)
 	assert.Empty(t, resp.Resources["dp-0"].ID, "a deletion has no control-plane id")
 	assert.Equal(t, models.GatewayResourceStatusSynced, resp.Resources["dp-0"].Status)
 	assert.NotContains(t, f.stored, "old-daily")
+	assert.Contains(t, f.stored, "unlisted", "a budget the push does not list stays")
+}
+
+// Any gateway's push replaces a gateway-made budget of that name; a control-plane budget holding
+// the name refuses it.
+func TestGatewayResourceSync_AnyGatewayReplacesAGatewayBudget(t *testing.T) {
+	f := newResourceSyncFixture(t)
+	f.stored["edge-daily"] = &models.Budget{Name: "edge-daily", Origin: models.BudgetOriginGateway}
+	f.stored["central"] = &models.Budget{Name: "central", Origin: models.BudgetOriginControlPlane}
+
+	resp := f.sync(t, models.GatewayResourcesRequest{Resources: []models.GatewayResourceItem{
+		item("dp-1", budgetDoc("edge-daily", "")), item("dp-2", budgetDoc("central", "")),
+	}})
+
+	assert.Equal(t, models.GatewayResourceStatusSynced, resp.Resources["dp-1"].Status)
+	assert.Equal(t, "250", f.stored["edge-daily"].Configuration.Limit.Amount, "the push replaced it")
+	assert.Equal(t, models.GatewayResourceErrBudgetAlreadyExists, resp.Resources["dp-2"].Error)
+	assert.Equal(t, models.BudgetOriginControlPlane, f.stored["central"].Origin)
 }
 
 func TestGatewayResourceSync_AnIncompletePushRemovesNothingElse(t *testing.T) {
@@ -161,8 +175,7 @@ func TestGatewayResourceSync_AnIncompletePushRemovesNothingElse(t *testing.T) {
 
 func TestGatewayResourceSync_ItemErrorsAreReportedPerResource(t *testing.T) {
 	f := newResourceSyncFixture(t)
-	someoneElse := uuid.New()
-	f.stored["finance-monthly"] = &models.Budget{Name: "finance-monthly", GatewayID: &someoneElse, Origin: models.BudgetOriginGateway}
+	f.stored["finance-monthly"] = &models.Budget{Name: "finance-monthly", Origin: models.BudgetOriginControlPlane}
 
 	resp := f.sync(t, models.GatewayResourcesRequest{Resources: []models.GatewayResourceItem{
 		item("", budgetDoc("no-dpid", "")),
@@ -199,7 +212,7 @@ func TestGatewayResourceSync_ItemErrorsAreReportedPerResource(t *testing.T) {
 	}, reasons)
 	assert.Equal(t, models.GatewayResourceStatusSynced, resp.Resources["dp-ok"].Status)
 	assert.NotContains(t, f.stored, "other-org", "an annotation for another organization stores nothing")
-	assert.Equal(t, someoneElse, *f.stored["finance-monthly"].GatewayID, "another gateway's budget is untouched")
+	assert.Equal(t, models.BudgetOriginControlPlane, f.stored["finance-monthly"].Origin, "a control-plane budget is untouched")
 }
 
 func TestGatewayResourceSync_OrganizationHandleIsLookedUpOnlyForAnAnnotation(t *testing.T) {

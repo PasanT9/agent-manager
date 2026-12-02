@@ -128,8 +128,5 @@ func (a *proxyAnnotator) annotations(ctx context.Context, ouID string, proxy *mo
 			out[models.AnnotationProjectID] = name
 		}
 	}
-	if len(out) == 0 {
-		return nil, nil
-	}
 	return out, nil
 }

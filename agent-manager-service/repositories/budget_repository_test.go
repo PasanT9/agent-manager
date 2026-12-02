@@ -31,29 +31,14 @@ import (
 	"github.com/wso2/agent-manager/agent-manager-service/utils"
 )
 
-// budgetTestOrg is a fresh organization whose budgets, gateways and usage are removed at cleanup.
+// budgetTestOrg is a fresh organization whose budgets and usage are removed at cleanup.
 func budgetTestOrg(t *testing.T) string {
 	t.Helper()
 	ouID := "ou-" + uuid.NewString()[:8]
-	gdb := db.GetDB()
 	t.Cleanup(func() {
-		assert.NoError(t, gdb.Where("ou_id = ?", ouID).Delete(&models.Budget{}).Error)
-		assert.NoError(t, gdb.Exec(`DELETE FROM gateways WHERE ou_id = ?`, ouID).Error)
+		assert.NoError(t, db.GetDB().Exec(`DELETE FROM budgets WHERE ou_id = ?`, ouID).Error)
 	})
 	return ouID
-}
-
-// budgetTestGateway inserts a gateway of the organization and returns its id.
-func budgetTestGateway(t *testing.T, ouID string) uuid.UUID {
-	t.Helper()
-	id := uuid.New()
-	name := "gw-" + id.String()[:8]
-	require.NoError(t, db.GetDB().Exec(
-		`INSERT INTO gateways (uuid, name, display_name, vhost, gateway_functionality_type, ou_id, is_active)
-		 VALUES (?, ?, ?, ?, ?, ?, TRUE)`,
-		id, name, name, "gw.example", models.GatewayRoleEgress, ouID,
-	).Error)
-	return id
 }
 
 func controlPlaneBudget(ouID, name string) *models.Budget {
@@ -74,9 +59,9 @@ func controlPlaneBudget(ouID, name string) *models.Budget {
 	}
 }
 
-func gatewayBudget(ouID string, gatewayID uuid.UUID, name string) *models.Budget {
+func gatewayBudget(ouID, name string) *models.Budget {
 	return &models.Budget{
-		OUID: ouID, Name: name, Origin: models.BudgetOriginGateway, GatewayID: &gatewayID,
+		OUID: ouID, Name: name, Origin: models.BudgetOriginGateway,
 		Configuration: models.BudgetConfig{
 			DisplayName: name, Status: models.BudgetStatusActive,
 			Limit:   models.BudgetLimit{Amount: "10.00", Period: models.BudgetPeriodDay, Action: models.BudgetActionAllow},
@@ -85,33 +70,100 @@ func gatewayBudget(ouID string, gatewayID uuid.UUID, name string) *models.Budget
 	}
 }
 
-// The whole Budget kind is stored, named after the budget; reading it back returns the spec and
-// the labels that live under metadata.
-func TestBudgetRepository_StoresTheWholeKind(t *testing.T) {
-	ctx := context.Background()
-	repo := NewBudgetRepository(db.GetDB())
-	ouID := budgetTestOrg(t)
-	require.NoError(t, repo.CreateForControlPlane(ctx, controlPlaneBudget(ouID, "llm-monthly")))
+// budgetColumns is a budgets row as the database holds it, read with plain SQL.
+type budgetColumns struct {
+	DisplayName       string
+	Description       *string
+	Status            string
+	LimitAmount       string
+	LimitPeriod       string
+	LimitAction       string
+	LimitBlockAt      *int32
+	SplitByType       *string
+	SplitByExpression *string
+	Filters           string
+	Exemptions        string
+	Thresholds        *string
+	Channels          *string
+	Labels            string
+}
 
-	var stored string
-	require.NoError(t, db.GetDB().Raw(`SELECT configuration::text FROM budgets WHERE ou_id = ? AND name = ?`, ouID, "llm-monthly").
-		Scan(&stored).Error)
-	assert.JSONEq(t, `{
-		"apiVersion": "ai-control-plane.choreolabs.com/v1", "kind": "Budget",
-		"metadata": {"name": "llm-monthly", "labels": ["finance"]},
-		"spec": {
-			"displayName": "Monthly llm-monthly", "status": "active",
-			"limit": {"amount": "500.00", "period": "month", "action": "block", "splitBy": {"type": "project"}},
-			"filters": [{"type": "llmProvider", "id": "openai-provider"}], "exemptions": [],
-			"warnings": {"thresholds": [80, 100], "channels": ["finops-mail"]}
-		}}`, stored)
+// Each field of the Budget kind is a column of its own, and reading the budget back returns the
+// same configuration. Nothing of the budget is kept as one stored document.
+func TestBudgetRepository_StoresEachFieldInItsColumn(t *testing.T) {
+	ctx := context.Background()
+	gdb := db.GetDB()
+	repo := NewBudgetRepository(gdb)
+	ouID := budgetTestOrg(t)
+	b := controlPlaneBudget(ouID, "llm-monthly")
+	desc := "Monthly cap per project"
+	b.Configuration.Description = &desc
+	b.Configuration.Limit.BlockAt = new(int32)
+	*b.Configuration.Limit.BlockAt = 90
+	b.Configuration.Limit.SplitBy = &models.BudgetSplit{Type: models.BudgetTypeAttribute, Expression: strPtr("claims.group")}
+	b.Configuration.Exemptions = []models.BudgetExemption{{Type: models.BudgetTypeProject, ID: strPtr("sandbox")}}
+	require.NoError(t, repo.CreateForControlPlane(ctx, b))
+
+	var c budgetColumns
+	require.NoError(t, gdb.Raw(`SELECT display_name, description, status, limit_amount, limit_period, limit_action,
+		limit_block_at, split_by_type, split_by_expression, filters::text AS filters, exemptions::text AS exemptions,
+		thresholds::text AS thresholds, channels::text AS channels, labels::text AS labels
+		FROM budgets WHERE ou_id = ? AND name = ?`, ouID, "llm-monthly").Scan(&c).Error)
+	assert.Equal(t, "Monthly llm-monthly", c.DisplayName)
+	assert.Equal(t, &desc, c.Description)
+	assert.Equal(t, "active", c.Status)
+	assert.Equal(t, []string{"500.00", "month", "block"}, []string{c.LimitAmount, c.LimitPeriod, c.LimitAction})
+	assert.Equal(t, int32(90), *c.LimitBlockAt)
+	assert.Equal(t, "attribute", *c.SplitByType)
+	assert.Equal(t, "claims.group", *c.SplitByExpression)
+	assert.JSONEq(t, `[{"type": "llmProvider", "id": "openai-provider"}]`, c.Filters)
+	assert.JSONEq(t, `[{"type": "project", "id": "sandbox"}]`, c.Exemptions)
+	assert.JSONEq(t, `[80, 100]`, *c.Thresholds)
+	assert.JSONEq(t, `["finops-mail"]`, *c.Channels)
+	assert.JSONEq(t, `["finance"]`, c.Labels)
+	assert.False(t, gdb.Migrator().HasColumn("budgets", "configuration"), "no stored document")
+	assert.False(t, gdb.Migrator().HasColumn("budgets", "gateway_id"), "which gateway made a budget is not kept")
 
 	got, err := repo.Get(ctx, ouID, "llm-monthly")
 	require.NoError(t, err)
-	assert.Equal(t, controlPlaneBudget(ouID, "llm-monthly").Configuration, got.Configuration)
+	assert.Equal(t, b.Configuration, got.Configuration)
 	assert.Equal(t, models.BudgetOriginControlPlane, got.Origin)
-	assert.Nil(t, got.GatewayID)
+	assert.Equal(t, "alice@example.com", got.CreatedBy)
 	assert.NotEqual(t, uuid.Nil, got.ID)
+}
+
+// A budget with no warnings and no split has NULL in those columns and comes back without them; one
+// whose warnings are empty lists comes back with them.
+func TestBudgetRepository_OptionalFieldsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	gdb := db.GetDB()
+	repo := NewBudgetRepository(gdb)
+	ouID := budgetTestOrg(t)
+
+	plain := gatewayBudget(ouID, "plain")
+	stored, err := repo.SaveForGateway(ctx, plain)
+	require.NoError(t, err)
+	require.True(t, stored)
+	var nulls int64
+	require.NoError(t, gdb.Raw(`SELECT COUNT(*) FROM budgets WHERE ou_id = ? AND name = 'plain' AND description IS NULL
+		AND limit_block_at IS NULL AND split_by_type IS NULL AND thresholds IS NULL AND channels IS NULL`, ouID).Scan(&nulls).Error)
+	assert.EqualValues(t, 1, nulls)
+	got, err := repo.Get(ctx, ouID, "plain")
+	require.NoError(t, err)
+	assert.Nil(t, got.Configuration.Warnings)
+	assert.Nil(t, got.Configuration.Limit.SplitBy)
+	assert.Nil(t, got.Configuration.Description)
+	assert.Empty(t, got.Configuration.Filters)
+	assert.Empty(t, got.Configuration.Labels)
+
+	empty := controlPlaneBudget(ouID, "empty-warnings")
+	empty.Configuration.Warnings = &models.BudgetWarnings{}
+	require.NoError(t, repo.CreateForControlPlane(ctx, empty))
+	got, err = repo.Get(ctx, ouID, "empty-warnings")
+	require.NoError(t, err)
+	require.NotNil(t, got.Configuration.Warnings, "warnings with empty lists are not no warnings")
+	assert.Empty(t, got.Configuration.Warnings.Thresholds)
+	assert.Empty(t, got.Configuration.Warnings.Channels)
 }
 
 // A budget name is unique in an organization, and only there.
@@ -168,54 +220,37 @@ func TestBudgetRepository_CreateManyIsAllOrNothing(t *testing.T) {
 	assert.True(t, got.UpdatedAt.After(got.CreatedAt) || got.UpdatedAt.Equal(got.CreatedAt))
 }
 
-// A gateway's budgets go with the gateway: through the foreign key when its row is removed, and
-// by the repository when the gateway is deleted softly. Usage rows follow their budget. Budgets
-// of the control plane and of other gateways stay.
-func TestBudgetRepository_GatewayCascade(t *testing.T) {
+// Usage rows follow their budget when it is deleted. Which gateway made a budget is not kept, so
+// removing a gateway leaves its budgets.
+func TestBudgetRepository_UsageFollowsItsBudget(t *testing.T) {
 	ctx := context.Background()
 	gdb := db.GetDB()
 	repo := NewBudgetRepository(gdb)
 	ouID := budgetTestOrg(t)
-	hardGateway, softGateway := budgetTestGateway(t, ouID), budgetTestGateway(t, ouID)
 
-	require.NoError(t, repo.CreateForControlPlane(ctx, controlPlaneBudget(ouID, "central")))
-	for _, b := range []*models.Budget{
-		gatewayBudget(ouID, hardGateway, "hard-gw-budget"), gatewayBudget(ouID, softGateway, "soft-gw-budget"),
-	} {
-		stored, err := repo.SaveForGateway(ctx, b)
-		require.NoError(t, err)
-		require.True(t, stored)
-	}
-	hard, err := repo.Get(ctx, ouID, "hard-gw-budget")
+	b := gatewayBudget(ouID, "edge-daily")
+	stored, err := repo.SaveForGateway(ctx, b)
 	require.NoError(t, err)
+	require.True(t, stored)
 	require.NoError(t, gdb.Create(&models.BudgetUsage{
-		BudgetID: hard.ID, BudgetUsageID: uuid.New(), OUID: ouID, Usage: map[string]string{},
-		PeriodStart: utcDay(2026, 11, 29), Spent: "1.25", UpdatedAt: hard.UpdatedAt,
+		BudgetID: b.ID, BudgetUsageID: uuid.New(), OUID: ouID, Usage: map[string]string{},
+		PeriodStart: utcDay(2026, 11, 29), Spent: "1.25", UpdatedAt: b.UpdatedAt,
 	}).Error)
 
-	require.NoError(t, gdb.Exec(`DELETE FROM gateways WHERE uuid = ?`, hardGateway).Error)
-	_, err = repo.Get(ctx, ouID, "hard-gw-budget")
-	assert.ErrorIs(t, err, utils.ErrBudgetNotFound, "the foreign key must remove the gateway's budget")
+	require.NoError(t, repo.Delete(ctx, ouID, "edge-daily"))
 	var usages int64
-	require.NoError(t, gdb.Model(&models.BudgetUsage{}).Where("budget_id = ?", hard.ID).Count(&usages).Error)
+	require.NoError(t, gdb.Model(&models.BudgetUsage{}).Where("budget_id = ?", b.ID).Count(&usages).Error)
 	assert.Zero(t, usages, "usage rows must follow their budget")
-
-	require.NoError(t, NewGatewayRepo(gdb).Delete(softGateway.String(), ouID))
-	_, err = repo.Get(ctx, ouID, "soft-gw-budget")
-	assert.ErrorIs(t, err, utils.ErrBudgetNotFound, "a soft delete must remove the gateway's budgets too")
-	_, err = repo.Get(ctx, ouID, "central")
-	assert.NoError(t, err, "a control-plane budget is not the gateway's")
 }
 
-// Only the gateway that pushed a budget may replace it, and the replacement keeps what the
-// control plane owns; a name held by a control-plane budget or another gateway's refuses the push.
+// Any gateway may replace a gateway-made budget, and the replacement keeps what the control plane
+// owns; a name held by a control-plane budget refuses the push.
 func TestBudgetRepository_SaveForGateway(t *testing.T) {
 	ctx := context.Background()
 	repo := NewBudgetRepository(db.GetDB())
 	ouID := budgetTestOrg(t)
-	gw1, gw2 := budgetTestGateway(t, ouID), budgetTestGateway(t, ouID)
 
-	pushed := gatewayBudget(ouID, gw1, "edge-daily")
+	pushed := gatewayBudget(ouID, "edge-daily")
 	stored, err := repo.SaveForGateway(ctx, pushed)
 	require.NoError(t, err)
 	require.True(t, stored)
@@ -229,8 +264,8 @@ func TestBudgetRepository_SaveForGateway(t *testing.T) {
 	first.Configuration.Warnings = &models.BudgetWarnings{Thresholds: []int32{90}, Channels: []string{"finops-mail"}}
 	require.NoError(t, repo.Update(ctx, first))
 
-	// The gateway pushes a new limit.
-	repush := gatewayBudget(ouID, gw1, "edge-daily")
+	// A gateway pushes a new limit; it need not be the one that made the budget.
+	repush := gatewayBudget(ouID, "edge-daily")
 	repush.Configuration.Limit.Amount = "25.00"
 	stored, err = repo.SaveForGateway(ctx, repush)
 	require.NoError(t, err)
@@ -243,11 +278,8 @@ func TestBudgetRepository_SaveForGateway(t *testing.T) {
 	assert.Equal(t, &desc, got.Configuration.Description)
 	assert.Equal(t, []int32{90}, got.Configuration.Warnings.Thresholds)
 
-	stored, err = repo.SaveForGateway(ctx, gatewayBudget(ouID, gw2, "edge-daily"))
-	require.NoError(t, err)
-	assert.False(t, stored, "another gateway's budget holds the name")
 	require.NoError(t, repo.CreateForControlPlane(ctx, controlPlaneBudget(ouID, "central")))
-	stored, err = repo.SaveForGateway(ctx, gatewayBudget(ouID, gw1, "central"))
+	stored, err = repo.SaveForGateway(ctx, gatewayBudget(ouID, "central"))
 	require.NoError(t, err)
 	assert.False(t, stored, "a control-plane budget holds the name")
 
@@ -257,19 +289,18 @@ func TestBudgetRepository_SaveForGateway(t *testing.T) {
 	assert.Equal(t, "central", cp[0].Name)
 }
 
-func TestBudgetRepository_DeleteForGateway(t *testing.T) {
+// A deletion removes the gateway-made budgets of those names, and never a control-plane one.
+func TestBudgetRepository_DeleteGatewayBudgets(t *testing.T) {
 	ctx := context.Background()
 	repo := NewBudgetRepository(db.GetDB())
-	ouID := budgetTestOrg(t)
-	gw1, gw2 := budgetTestGateway(t, ouID), budgetTestGateway(t, ouID)
-	for _, b := range []*models.Budget{
-		gatewayBudget(ouID, gw1, "a"), gatewayBudget(ouID, gw1, "b"), gatewayBudget(ouID, gw1, "c"), gatewayBudget(ouID, gw2, "d"),
-	} {
+	ouID, other := budgetTestOrg(t), budgetTestOrg(t)
+	for _, b := range []*models.Budget{gatewayBudget(ouID, "a"), gatewayBudget(ouID, "b"), gatewayBudget(other, "a")} {
 		_, err := repo.SaveForGateway(ctx, b)
 		require.NoError(t, err)
 	}
-	names := func() []string {
-		all, err := repo.List(ctx, ouID)
+	require.NoError(t, repo.CreateForControlPlane(ctx, controlPlaneBudget(ouID, "central")))
+	names := func(org string) []string {
+		all, err := repo.List(ctx, org)
 		require.NoError(t, err)
 		out := []string{}
 		for _, b := range all {
@@ -278,9 +309,8 @@ func TestBudgetRepository_DeleteForGateway(t *testing.T) {
 		return out
 	}
 
-	require.NoError(t, repo.DeleteForGateway(ctx, ouID, gw1, []string{"a", "d"}))
-	assert.Equal(t, []string{"b", "c", "d"}, names(), "only the gateway's own budgets named go")
-
-	require.NoError(t, repo.DeleteForGatewayExcept(ctx, ouID, gw1, []string{"c"}))
-	assert.Equal(t, []string{"c", "d"}, names(), "everything of the gateway not kept goes")
+	require.NoError(t, repo.DeleteGatewayBudgets(ctx, ouID, []string{"a", "central", "unknown"}))
+	assert.Equal(t, []string{"b", "central"}, names(ouID), "a control-plane budget is never deleted this way")
+	assert.Equal(t, []string{"a"}, names(other), "another organization's budget of the same name stays")
+	require.NoError(t, repo.DeleteGatewayBudgets(ctx, ouID, nil))
 }

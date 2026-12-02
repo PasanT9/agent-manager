@@ -910,8 +910,7 @@ func TestBudgetService_Update(t *testing.T) {
 func TestBudgetService_UpdateOfAGatewayBudget(t *testing.T) {
 	gatewayBudget := func(f *budgetFixture, t *testing.T) *models.Budget {
 		b := f.seed(t, nil)
-		gw := uuid.New()
-		b.Origin, b.GatewayID, b.CreatedBy = models.BudgetOriginGateway, &gw, ""
+		b.Origin, b.CreatedBy = models.BudgetOriginGateway, ""
 		return b
 	}
 	edit := func(b *models.Budget, mutate func(k *spec.Budget)) spec.Budget {

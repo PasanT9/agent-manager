@@ -55,14 +55,15 @@ type budgetWarningRepository struct{}
 func NewBudgetWarningRepository() BudgetWarningRepository { return &budgetWarningRepository{} }
 
 func (r *budgetWarningRepository) BudgetByID(ctx context.Context, tx *gorm.DB, ouID string, id uuid.UUID) (*models.Budget, error) {
-	var b models.Budget
-	err := tx.WithContext(ctx).Where("ou_id = ? AND id = ?", ouID, id).Take(&b).Error
+	var row budgetRow
+	err := tx.WithContext(ctx).Where("ou_id = ? AND id = ?", ouID, id).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, utils.ErrBudgetNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get budget %s: %w", id, err)
 	}
+	b := row.budget()
 	return &b, nil
 }
 

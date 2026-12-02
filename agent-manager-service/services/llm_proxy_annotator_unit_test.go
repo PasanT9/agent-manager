@@ -60,7 +60,7 @@ func TestProxyAnnotator_ProjectNoLongerThereIsLeftOut(t *testing.T) {
 	a, _, _ := annotatorFixture(nil)
 	got, err := a.annotations(context.Background(), "acme", &models.LLMProxy{Handle: "x", ProjectUUID: uuid.New()})
 	require.NoError(t, err)
-	assert.Nil(t, got)
+	assert.Empty(t, got)
 }
 
 func TestProxyAnnotator_ALookupFailureIsReturned(t *testing.T) {

@@ -34,13 +34,14 @@ import (
 const maxResourceNameLength = 253
 
 // GatewayResourceSyncService receives the resources a gateway created through its own API. Budgets
-// are the only kind: they are stored as gateway-origin budgets owned by that gateway, read-only in
-// the control plane except for the fields only it owns.
+// are the only kind: they are stored as gateway-origin budgets of the organization, read-only in
+// the control plane except for the fields only it owns. Which gateway made one is not kept.
 type GatewayResourceSyncService interface {
-	// Sync applies a push: deletions first, then the created or updated resources, then, for a
-	// complete push, removal of the gateway's resources that were not listed. Each resource is
-	// handled on its own and its outcome reported against its dpid. ouID is the organization of the
-	// gateway's credential; a gateway of another organization is utils.ErrGatewayNotFound.
+	// Sync applies a push: deletions first, then the created or updated resources. Each resource
+	// is handled on its own and its outcome reported against its dpid. A complete push removes
+	// nothing: which gateway made a budget is not kept, so the budgets a gateway no longer lists
+	// cannot be told from another gateway's. ouID is the organization of the gateway's credential;
+	// a gateway of another organization is utils.ErrGatewayNotFound.
 	Sync(ctx context.Context, gatewayID, ouID string, req models.GatewayResourcesRequest) (*models.GatewayResourcesResponse, error)
 }
 
@@ -112,7 +113,7 @@ func (s *gatewayResourceSyncService) Sync(
 		for _, r := range deleted {
 			names = append(names, r.name)
 		}
-		if err := s.budgetRepo.DeleteForGateway(ctx, ouID, gateway.UUID, names); err != nil {
+		if err := s.budgetRepo.DeleteGatewayBudgets(ctx, ouID, names); err != nil {
 			return nil, fmt.Errorf("failed to delete budgets of gateway %s: %w", gatewayID, err)
 		}
 		for _, r := range deleted {
@@ -121,7 +122,6 @@ func (s *gatewayResourceSyncService) Sync(
 	}
 
 	// Created or updated resources. A name listed twice is refused.
-	listed := make([]string, 0, len(req.Resources))
 	seen := map[string]bool{}
 	for _, r := range readPushedResources(req.Resources, fail) {
 		if seen[r.name] {
@@ -129,7 +129,6 @@ func (s *gatewayResourceSyncService) Sync(
 			continue
 		}
 		seen[r.name] = true
-		listed = append(listed, r.name)
 		id, failure, err := s.saveBudget(ctx, gateway, r, handleOf)
 		if err != nil {
 			return nil, fmt.Errorf("failed to store budget %q of gateway %s: %w", r.name, gatewayID, err)
@@ -139,13 +138,6 @@ func (s *gatewayResourceSyncService) Sync(
 			continue
 		}
 		synced(r.item.DPID, id)
-	}
-
-	// A complete push lists everything the gateway created: the rest is gone.
-	if req.Complete {
-		if err := s.budgetRepo.DeleteForGatewayExcept(ctx, ouID, gateway.UUID, listed); err != nil {
-			return nil, fmt.Errorf("failed to remove stale budgets of gateway %s: %w", gatewayID, err)
-		}
 	}
 	return resp, nil
 }
@@ -202,10 +194,7 @@ func (s *gatewayResourceSyncService) saveBudget(
 			return "", models.GatewayResourceErrInvalid, nil
 		}
 	}
-	gatewayID := gateway.UUID
-	budget := &models.Budget{
-		OUID: gateway.OUID, Name: r.name, Origin: models.BudgetOriginGateway, GatewayID: &gatewayID, Configuration: *cfg,
-	}
+	budget := &models.Budget{OUID: gateway.OUID, Name: r.name, Origin: models.BudgetOriginGateway, Configuration: *cfg}
 	stored, err := s.budgetRepo.SaveForGateway(ctx, budget)
 	if err != nil {
 		return "", "", fmt.Errorf("failed to save budget: %w", err)

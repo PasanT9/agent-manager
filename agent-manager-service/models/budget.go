@@ -43,23 +43,19 @@ func (o BudgetOrigin) API() string {
 }
 
 // Budget is a spend limit on LLM traffic, named by a handle that is unique in the
-// organization. Configuration is the spec of the Budget kind, which is stored whole
-// (see BudgetDocument) and from which the kind is built when it is sent out.
+// organization. Configuration holds the fields of the Budget kind's spec and its labels, from
+// which the kind is built when it is sent out. The repository keeps each of them in a column of
+// the budgets table. Only that a gateway made a budget is kept (Origin), not which gateway.
 type Budget struct {
-	ID        uuid.UUID    `gorm:"column:id;primaryKey"`
-	OUID      string       `gorm:"column:ou_id;not null"`
-	Name      string       `gorm:"column:name;not null"`
-	Origin    BudgetOrigin `gorm:"column:origin;not null"`
-	GatewayID *uuid.UUID   `gorm:"column:gateway_id"` // set for gateway budgets only
-	// Configuration is the kind's spec; the column holds the whole Budget kind, named after Name.
-	Configuration BudgetConfig `gorm:"column:configuration;type:jsonb;serializer:budgetkind;not null"`
-	CreatedBy     string       `gorm:"column:created_by"`
-	CreatedAt     time.Time    `gorm:"column:created_at;not null"`
-	UpdatedAt     time.Time    `gorm:"column:updated_at;not null"`
+	ID            uuid.UUID
+	OUID          string
+	Name          string
+	Origin        BudgetOrigin
+	Configuration BudgetConfig
+	CreatedBy     string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
-
-// TableName returns the table name for the Budget model.
-func (Budget) TableName() string { return "budgets" }
 
 // BudgetChannelUsable reports whether a budget warning for project may be sent to the event
 // destination d, as a module's notifications are: a destination available to all or to the

@@ -21,7 +21,7 @@ import "gorm.io/gorm"
 // Model prices are an organization's catalog of what each model costs per million tokens,
 // as its gateways pushed it.
 var migration063 = migration{
-	ID: 62,
+	ID: 63,
 	Migrate: func(db *gorm.DB) error {
 		return db.Exec(`CREATE TABLE IF NOT EXISTS model_prices (
  ou_id TEXT NOT NULL,

@@ -25,7 +25,7 @@ import "gorm.io/gorm"
 // user, llmProvider, model) are one JSON object, a key absent when unknown, so a new dimension
 // needs no migration.
 var migration062 = migration{
-	ID: 61,
+	ID: 62,
 	Migrate: func(db *gorm.DB) error {
 		return db.Exec(`CREATE TABLE IF NOT EXISTS cost_usages (
  ou_id TEXT NOT NULL,
