@@ -31,7 +31,6 @@ import {
   ListingTable,
   MenuItem,
   Stack,
-  TextField,
   Typography,
 } from "@wso2/oxygen-ui";
 import {
@@ -42,6 +41,7 @@ import {
   XCircle,
 } from "@wso2/oxygen-ui-icons-react";
 import { useFeatureManagement } from "@agent-management-platform/feature-management";
+import { TextInput } from "@agent-management-platform/views";
 import {
   isNetworkError,
   useCheckBudgetImport,
@@ -242,7 +242,7 @@ export function ImportBudgetsDialog({
             >
               Duplicate budget handling
             </Typography>
-            <TextField
+            <TextInput
               select
               size="small"
               fullWidth
@@ -270,7 +270,7 @@ export function ImportBudgetsDialog({
                   {o.label}
                 </MenuItem>
               ))}
-            </TextField>
+            </TextInput>
           </Box>
 
           {check.isPending && (
