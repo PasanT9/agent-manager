@@ -23,34 +23,14 @@ import (
 	"github.com/google/uuid"
 )
 
-// BudgetOrigin says who created a budget.
-type BudgetOrigin string
-
-const (
-	// BudgetOriginControlPlane budgets are created and managed in the control plane.
-	BudgetOriginControlPlane BudgetOrigin = "control_plane"
-	// BudgetOriginGateway budgets were created by a gateway through its own API and are
-	// pushed by it; they are read-only in the control plane except for the fields only it owns.
-	BudgetOriginGateway BudgetOrigin = "gateway_api"
-)
-
-// API returns the origin as the REST API names it: controlPlane or gatewayApi.
-func (o BudgetOrigin) API() string {
-	if o == BudgetOriginGateway {
-		return "gatewayApi"
-	}
-	return "controlPlane"
-}
-
 // Budget is a spend limit on LLM traffic, named by a handle that is unique in the
 // organization. Configuration holds the fields of the Budget kind's spec and its labels, from
 // which the kind is built when it is sent out. The repository keeps each of them in a column of
-// the budgets table. Only that a gateway made a budget is kept (Origin), not which gateway.
+// the budgets table. A budget made on a gateway stays on that gateway and is not known here.
 type Budget struct {
 	ID            uuid.UUID
 	OUID          string
 	Name          string
-	Origin        BudgetOrigin
 	Configuration BudgetConfig
 	CreatedBy     string
 	CreatedAt     time.Time

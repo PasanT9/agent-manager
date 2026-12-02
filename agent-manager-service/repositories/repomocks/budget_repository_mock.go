@@ -32,9 +32,6 @@ import (
 //			ListFunc: func(ctx context.Context, ouID string) ([]models.Budget, error) {
 //				panic("mock out the List method")
 //			},
-//			ListForGatewayFunc: func(ctx context.Context, ouID string) ([]models.Budget, error) {
-//				panic("mock out the ListForGateway method")
-//			},
 //			SearchFunc: func(ctx context.Context, ouID string, search repositories.BudgetSearch) ([]models.Budget, int64, error) {
 //				panic("mock out the Search method")
 //			},
@@ -65,9 +62,6 @@ type BudgetRepositoryMock struct {
 
 	// ListFunc mocks the List method.
 	ListFunc func(ctx context.Context, ouID string) ([]models.Budget, error)
-
-	// ListForGatewayFunc mocks the ListForGateway method.
-	ListForGatewayFunc func(ctx context.Context, ouID string) ([]models.Budget, error)
 
 	// SearchFunc mocks the Search method.
 	SearchFunc func(ctx context.Context, ouID string, search repositories.BudgetSearch) ([]models.Budget, int64, error)
@@ -121,13 +115,6 @@ type BudgetRepositoryMock struct {
 			// OuID is the ouID argument value.
 			OuID string
 		}
-		// ListForGateway holds details about calls to the ListForGateway method.
-		ListForGateway []struct {
-			// Ctx is the ctx argument value.
-			Ctx context.Context
-			// OuID is the ouID argument value.
-			OuID string
-		}
 		// Search holds details about calls to the Search method.
 		Search []struct {
 			// Ctx is the ctx argument value.
@@ -159,7 +146,6 @@ type BudgetRepositoryMock struct {
 	lockDelete                    sync.RWMutex
 	lockGet                       sync.RWMutex
 	lockList                      sync.RWMutex
-	lockListForGateway            sync.RWMutex
 	lockSearch                    sync.RWMutex
 	lockTakenNames                sync.RWMutex
 	lockUpdate                    sync.RWMutex
@@ -354,42 +340,6 @@ func (mock *BudgetRepositoryMock) ListCalls() []struct {
 	mock.lockList.RLock()
 	calls = mock.calls.List
 	mock.lockList.RUnlock()
-	return calls
-}
-
-// ListForGateway calls ListForGatewayFunc.
-func (mock *BudgetRepositoryMock) ListForGateway(ctx context.Context, ouID string) ([]models.Budget, error) {
-	if mock.ListForGatewayFunc == nil {
-		panic("BudgetRepositoryMock.ListForGatewayFunc: method is nil but BudgetRepository.ListForGateway was just called")
-	}
-	callInfo := struct {
-		Ctx  context.Context
-		OuID string
-	}{
-		Ctx:  ctx,
-		OuID: ouID,
-	}
-	mock.lockListForGateway.Lock()
-	mock.calls.ListForGateway = append(mock.calls.ListForGateway, callInfo)
-	mock.lockListForGateway.Unlock()
-	return mock.ListForGatewayFunc(ctx, ouID)
-}
-
-// ListForGatewayCalls gets all the calls that were made to ListForGateway.
-// Check the length with:
-//
-//	len(mockedBudgetRepository.ListForGatewayCalls())
-func (mock *BudgetRepositoryMock) ListForGatewayCalls() []struct {
-	Ctx  context.Context
-	OuID string
-} {
-	var calls []struct {
-		Ctx  context.Context
-		OuID string
-	}
-	mock.lockListForGateway.RLock()
-	calls = mock.calls.ListForGateway
-	mock.lockListForGateway.RUnlock()
 	return calls
 }
 

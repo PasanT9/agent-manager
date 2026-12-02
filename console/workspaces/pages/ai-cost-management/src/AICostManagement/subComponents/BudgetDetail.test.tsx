@@ -102,7 +102,6 @@ const budget = (
     ...over,
   },
   status: {
-    origin: "controlPlane",
     currentPeriod: {
       periodStart: "2026-11-01",
       spent: "12.50",
@@ -488,15 +487,6 @@ describe("BudgetDetail", () => {
     expect(
       screen.queryByRole("button", { name: "Delete" }),
     ).not.toBeInTheDocument();
-  });
-
-  it("marks a budget made on a gateway, and does not let Disable or Delete change it here", () => {
-    hoisted.get.data = budget({}, { origin: "gatewayApi" });
-    renderDetail();
-    expect(screen.getByText("From a gateway")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Disable" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Edit" })).toBeEnabled();
   });
 
   it("says when there is no budget of that name", () => {

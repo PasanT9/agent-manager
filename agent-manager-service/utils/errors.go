@@ -434,8 +434,6 @@ var (
 	// Budgets and AI cost management.
 	ErrBudgetNotFound      = errors.New("budget not found")
 	ErrBudgetAlreadyExists = errors.New("a budget with this name already exists")
-	// ErrBudgetReadOnly means a gateway-origin budget was asked to change in a field only its gateway owns (409).
-	ErrBudgetReadOnly = errors.New("the budget is owned by its gateway and is read-only here")
 	// ErrReferenceNotFound means a budget names a project, agent, LLM provider or API key that does not exist (400).
 	ErrReferenceNotFound = errors.New("referenced resource not found")
 	// ErrUnsupportedConsumer means a budget filter, split or exemption names a type budgets do not support (400).

@@ -388,7 +388,6 @@ func TestBudgetFromKind(t *testing.T) {
 func TestBudgetError_UnwrapsToItsSentinel(t *testing.T) {
 	assert.ErrorIs(t, budgetNotFound(), utils.ErrBudgetNotFound)
 	assert.ErrorIs(t, budgetNameTaken(), utils.ErrBudgetAlreadyExists)
-	assert.ErrorIs(t, newBudgetError(utils.ErrCodeBudgetReadOnly, "", "m"), utils.ErrBudgetReadOnly)
 	assert.ErrorIs(t, invalidBudget("name", "m"), utils.ErrInvalidInput)
 	assert.ErrorIs(t, referenceNotFound("filters[0].id", "m"), utils.ErrReferenceNotFound)
 }

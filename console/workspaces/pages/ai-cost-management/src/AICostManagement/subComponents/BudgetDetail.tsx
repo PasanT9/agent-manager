@@ -1060,7 +1060,6 @@ export function BudgetDetail({
   const { confirmDelete: confirmBudgetDelete, isDeleting } =
     useConfirmDeleteBudget(orgName);
 
-  const fromGateway = budget?.status?.origin === "gatewayApi";
   const inactive = budget?.spec.status === "inactive";
   const name = notFound
     ? "Budget not found"
@@ -1085,8 +1084,6 @@ export function BudgetDetail({
   const confirmDelete = () =>
     confirmBudgetDelete(budgetName ?? "", name, () => navigate(backHref));
 
-  const gatewayNote =
-    "Gateway budget: only name, description and warnings change here.";
   // Each action shows only with its own access: update for Edit and Disable, delete for Delete.
   const actions = budget && (canUpdate || canDelete) && (
     <Stack direction="row" spacing={1}>
@@ -1100,33 +1097,25 @@ export function BudgetDetail({
         </Button>
       )}
       {canUpdate && (
-        <Tooltip title={fromGateway ? gatewayNote : ""}>
-          <span>
-            <Button
-              variant="outlined"
-              startIcon={<Power size={16} />}
-              onClick={toggle}
-              disabled={fromGateway || isUpdating}
-            >
-              {inactive ? "Enable" : "Disable"}
-            </Button>
-          </span>
-        </Tooltip>
+        <Button
+          variant="outlined"
+          startIcon={<Power size={16} />}
+          onClick={toggle}
+          disabled={isUpdating}
+        >
+          {inactive ? "Enable" : "Disable"}
+        </Button>
       )}
       {canDelete && (
-        <Tooltip title={fromGateway ? gatewayNote : ""}>
-          <span>
-            <Button
-              variant="outlined"
-              color="error"
-              startIcon={<Trash2 size={16} />}
-              onClick={confirmDelete}
-              disabled={fromGateway || isDeleting}
-            >
-              Delete
-            </Button>
-          </span>
-        </Tooltip>
+        <Button
+          variant="outlined"
+          color="error"
+          startIcon={<Trash2 size={16} />}
+          onClick={confirmDelete}
+          disabled={isDeleting}
+        >
+          Delete
+        </Button>
       )}
     </Stack>
   );
@@ -1167,9 +1156,6 @@ export function BudgetDetail({
                 color={inactive ? "default" : "success"}
                 label={inactive ? "Inactive" : "Active"}
               />
-              {fromGateway && (
-                <Chip size="small" variant="outlined" label="From a gateway" />
-              )}
             </Stack>
           )
         }

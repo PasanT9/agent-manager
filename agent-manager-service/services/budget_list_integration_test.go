@@ -43,7 +43,7 @@ func TestBudgetList_OnTheDatabase(t *testing.T) {
 	add := func(org, name, displayName string, mutate func(c *models.BudgetConfig)) *models.Budget {
 		t.Helper()
 		b := &models.Budget{
-			OUID: org, Name: name, Origin: models.BudgetOriginControlPlane,
+			OUID: org, Name: name,
 			Configuration: models.BudgetConfig{
 				DisplayName: displayName, Status: models.BudgetStatusActive,
 				Limit:   models.BudgetLimit{Amount: "100.00", Period: models.BudgetPeriodMonth, Action: models.BudgetActionBlock},
@@ -153,8 +153,11 @@ func TestBudgetList_OnTheDatabase(t *testing.T) {
 	})
 	t.Run("text no budget can hold matches nothing, and is not a failure", func(t *testing.T) {
 		for _, q := range []BudgetListQuery{
-			{Search: "a\x00b"}, {Labels: []string{"a\x00b"}}, {Filters: []string{"project:a\x00b"}},
-			{Filters: []string{"agent:online-shop/a\x00b", "apiKey:\xff"}}, {Search: "\xff\xfe"},
+			{Search: "a\x00b"},
+			{Labels: []string{"a\x00b"}},
+			{Filters: []string{"project:a\x00b"}},
+			{Filters: []string{"agent:online-shop/a\x00b", "apiKey:\xff"}},
+			{Search: "\xff\xfe"},
 		} {
 			got := list(t, q)
 			assert.Empty(t, got.Budgets, "%q", q)

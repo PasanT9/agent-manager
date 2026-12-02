@@ -202,7 +202,7 @@ func (s *budgetService) prepareBudget(
 		return refused(refErr)
 	}
 	return &models.Budget{
-		OUID: ouID, Name: req.Name, Origin: models.BudgetOriginControlPlane, Configuration: *cfg, CreatedBy: createdBy,
+		OUID: ouID, Name: req.Name, Configuration: *cfg, CreatedBy: createdBy,
 	}, nil, nil
 }
 
@@ -519,11 +519,6 @@ func (s *budgetService) Update(ctx context.Context, ouID, orgHandle, name string
 	if len(errs) > 0 {
 		return nil, errs[0]
 	}
-	if b.Origin != models.BudgetOriginControlPlane && !gatewayFieldsUnchanged(&b.Configuration, cfg) {
-		// A gateway's budget: the gateway owns what it enforces; only the control plane's
-		// fields, which gateways never get, change here.
-		return nil, newBudgetError(utils.ErrCodeBudgetReadOnly, "", msgReadOnly)
-	}
 	if refErr, err := s.newReferences().checkEditable(ctx, ouID, cfg); err != nil {
 		return nil, err
 	} else if refErr != nil {
@@ -540,10 +535,7 @@ func (s *budgetService) Update(ctx context.Context, ouID, orgHandle, name string
 	if err != nil {
 		return nil, fmt.Errorf("failed to update budget: %w", err)
 	}
-	// A gateway's budget changes only in fields gateways never get: nothing to send.
-	if b.Origin == models.BudgetOriginControlPlane {
-		s.notifier.BudgetSaved(ctx, b, false)
-	}
+	s.notifier.BudgetSaved(ctx, b, false)
 	return s.response(ctx, ouID, orgHandle, b)
 }
 
@@ -572,30 +564,10 @@ func fixedFieldsUnchanged(b *models.Budget, req budgetRequest) *BudgetError {
 	return nil
 }
 
-// gatewayFieldsUnchanged reports whether an update leaves a budget's enforced fields (status,
-// limit, exemptions) as stored. A stored block limit with no blockAt blocks at 100%.
-func gatewayFieldsUnchanged(stored, edited *models.BudgetConfig) bool {
-	storedLimit := stored.Limit
-	if storedLimit.Action == models.BudgetActionBlock && storedLimit.BlockAt == nil {
-		blockAt := int32(budgetDefaultBlockAt)
-		storedLimit.BlockAt = &blockAt
-	}
-	storedStatus := stored.Status
-	if storedStatus == "" {
-		storedStatus = models.BudgetStatusActive
-	}
-	return storedStatus == edited.Status && reflect.DeepEqual(storedLimit, edited.Limit) &&
-		len(stored.Exemptions) == len(edited.Exemptions) &&
-		(len(edited.Exemptions) == 0 || reflect.DeepEqual(stored.Exemptions, edited.Exemptions))
-}
-
 func (s *budgetService) Delete(ctx context.Context, ouID, name string) error {
 	b, err := s.getBudget(ctx, ouID, name)
 	if err != nil {
 		return err
-	}
-	if b.Origin != models.BudgetOriginControlPlane {
-		return newBudgetError(utils.ErrCodeBudgetReadOnly, "", msgReadOnly)
 	}
 	err = s.budgetRepo.Delete(ctx, ouID, name)
 	if errors.Is(err, utils.ErrBudgetNotFound) {
@@ -756,7 +728,7 @@ func budgetAsKind(b *models.Budget, orgHandle string) *spec.Budget {
 	if orgHandle != "" {
 		metadata.Annotations = &map[string]string{models.BudgetOrgAnnotation: orgHandle}
 	}
-	serverStatus := spec.NewBudgetServerStatus(b.Origin.API(), b.CreatedAt, b.UpdatedAt)
+	serverStatus := spec.NewBudgetServerStatus(b.CreatedAt, b.UpdatedAt)
 	if b.CreatedBy != "" {
 		createdBy := b.CreatedBy
 		serverStatus.CreatedBy = &createdBy

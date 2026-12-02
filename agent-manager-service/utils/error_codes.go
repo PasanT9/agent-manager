@@ -57,7 +57,6 @@ const (
 	// Budgets and AI cost management.
 	ErrCodeBudgetNotFound      = "BUDGET_NOT_FOUND"
 	ErrCodeBudgetAlreadyExists = "BUDGET_ALREADY_EXISTS"
-	ErrCodeBudgetReadOnly      = "BUDGET_READ_ONLY"
 	ErrCodeReferenceNotFound   = "REFERENCE_NOT_FOUND"
 	ErrCodeUnsupportedConsumer = "UNSUPPORTED_CONSUMER"
 	ErrCodeInvalidExpression   = "INVALID_EXPRESSION"

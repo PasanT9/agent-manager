@@ -74,7 +74,7 @@ const budgetJSON = `{
                "annotations": {"gateway.api-platform.wso2.com/org-id": "wso2"}},
   "spec": {"limit": {"amount": "100.00", "period": "month", "action": "block"},
            "filters": [{"type": "llmProvider", "id": "openai"}]},
-  "status": {"origin": "gatewayApi", "createdAt": "2026-06-01T00:00:00Z", "updatedAt": "2026-06-01T00:00:00Z"}
+  "status": {"createdAt": "2026-06-01T00:00:00Z", "updatedAt": "2026-06-01T00:00:00Z"}
 }`
 
 const budgetYAML = `apiVersion: ai-control-plane.choreolabs.com/v1
@@ -174,7 +174,6 @@ func TestBudgetController_MapsServiceErrorsToStatuses(t *testing.T) {
 		{"channel", budgetErr(utils.ErrCodeChannelNotAvailable, "warnings.channels[0]"), http.StatusBadRequest, utils.ErrCodeChannelNotAvailable, "warnings.channels[0]"},
 		{"expression", budgetErr(utils.ErrCodeInvalidExpression, "filters[0].expression"), http.StatusBadRequest, utils.ErrCodeInvalidExpression, "filters[0].expression"},
 		{"already exists", budgetErr(utils.ErrCodeBudgetAlreadyExists, "name"), http.StatusConflict, utils.ErrCodeBudgetAlreadyExists, "name"},
-		{"read-only", budgetErr(utils.ErrCodeBudgetReadOnly, ""), http.StatusConflict, utils.ErrCodeBudgetReadOnly, ""},
 		{"not found", budgetErr(utils.ErrCodeBudgetNotFound, ""), http.StatusNotFound, utils.ErrCodeBudgetNotFound, ""},
 		{"wrapped refusal", errors.Join(errors.New("context"), budgetErr(utils.ErrCodeBudgetNotFound, "")), http.StatusNotFound, utils.ErrCodeBudgetNotFound, ""},
 		{"unexpected failure", errors.New("pq: connection refused"), http.StatusInternalServerError, "INTERNAL_ERROR", ""},

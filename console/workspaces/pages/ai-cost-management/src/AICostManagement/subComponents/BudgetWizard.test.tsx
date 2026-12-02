@@ -360,7 +360,6 @@ describe("BudgetWizard (edit)", () => {
       warnings: { thresholds: [75, 90], channels: ["finance-alerts"] },
     },
     status: {
-      origin: "controlPlane",
       createdAt: "2026-11-01T00:00:00Z",
       updatedAt: "2026-11-01T00:00:00Z",
     },

@@ -26833,7 +26833,6 @@ type DeleteBudgetResp struct {
 	HTTPResponse *http.Response
 	JSON403      *ErrorResponse
 	JSON404      *ErrorResponse
-	JSON409      *ErrorResponse
 	JSON500      *ErrorResponse
 }
 
@@ -26885,7 +26884,6 @@ type UpdateBudgetResp struct {
 	JSON400      *ErrorResponse
 	JSON403      *ErrorResponse
 	JSON404      *ErrorResponse
-	JSON409      *ErrorResponse
 	JSON500      *ErrorResponse
 }
 
@@ -38945,13 +38943,6 @@ func ParseDeleteBudgetResp(rsp *http.Response) (*DeleteBudgetResp, error) {
 		}
 		response.JSON404 = &dest
 
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
-		var dest ErrorResponse
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON409 = &dest
-
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest ErrorResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -39052,13 +39043,6 @@ func ParseUpdateBudgetResp(rsp *http.Response) (*UpdateBudgetResp, error) {
 			return nil, err
 		}
 		response.JSON404 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
-		var dest ErrorResponse
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest ErrorResponse

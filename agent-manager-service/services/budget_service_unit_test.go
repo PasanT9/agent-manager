@@ -276,7 +276,7 @@ func (f *budgetFixture) seed(t *testing.T, mutate func(r *budgetRequest)) *model
 	cfg, errs := validateBudget(req)
 	require.Empty(t, errs)
 	b := &models.Budget{
-		ID: uuid.New(), OUID: budgetOU, Name: req.Name, Origin: models.BudgetOriginControlPlane,
+		ID: uuid.New(), OUID: budgetOU, Name: req.Name,
 		Configuration: *cfg, CreatedBy: "admin-1", CreatedAt: june, UpdatedAt: june,
 	}
 	f.budgets[b.Name] = b
@@ -293,13 +293,11 @@ func TestBudgetService_Create(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "api-platform-openai", got.Metadata.Name)
 		assert.Equal(t, budgetOrg, (*got.Metadata.Annotations)[models.BudgetOrgAnnotation], "the response names the organization")
-		assert.Equal(t, "controlPlane", got.Status.Origin)
 		assert.Equal(t, "admin-1", *got.Status.CreatedBy)
 		assert.Equal(t, "2026-06-01", got.Status.CurrentPeriod.PeriodStart)
 		assert.Equal(t, "0.00", got.Status.CurrentPeriod.Spent, "a new budget has spent nothing")
 		assert.Equal(t, []string{"created:api-platform-openai"}, f.notifier.saved)
 		assert.Equal(t, []audit.Action{audit.ActionBudgetCreate}, rec.actions())
-		assert.Equal(t, models.BudgetOriginControlPlane, f.budgets["api-platform-openai"].Origin)
 	})
 
 	t.Run("refuses a name that is taken, without telling gateways", func(t *testing.T) {
@@ -932,63 +930,6 @@ func TestBudgetService_Update(t *testing.T) {
 	})
 }
 
-func TestBudgetService_UpdateOfAGatewayBudget(t *testing.T) {
-	gatewayBudget := func(f *budgetFixture, t *testing.T) *models.Budget {
-		b := f.seed(t, nil)
-		b.Origin, b.CreatedBy = models.BudgetOriginGateway, ""
-		return b
-	}
-	edit := func(b *models.Budget, mutate func(k *spec.Budget)) spec.Budget {
-		k := *budgetAsKind(b, budgetOrg)
-		k.Status = nil
-		mutate(&k)
-		return k
-	}
-
-	t.Run("the control plane's own fields change and gateways hear nothing", func(t *testing.T) {
-		f := newBudgetFixture(t)
-		b := gatewayBudget(f, t)
-
-		got, err := f.svc.Update(auditCtx(&recordingAuditor{}), budgetOU, budgetOrg, b.Name, edit(b, func(k *spec.Budget) {
-			k.Spec.DisplayName = ptr("Pushed by gateway eu-1")
-			k.Spec.Description = ptr("Created through the gateway API")
-			k.Spec.Warnings = &spec.BudgetWarnings{Thresholds: []int32{90}, Channels: []string{"platform-slack"}}
-			k.Metadata.Labels = []string{"imported"}
-		}))
-
-		require.NoError(t, err)
-		assert.Equal(t, "Pushed by gateway eu-1", *got.Spec.DisplayName)
-		assert.Equal(t, "gatewayApi", got.Status.Origin)
-		assert.Empty(t, f.notifier.saved, "a gateway never gets the fields only the control plane has")
-	})
-
-	t.Run("what the gateway enforces is read-only", func(t *testing.T) {
-		tests := map[string]func(k *spec.Budget){
-			"amount":  func(k *spec.Budget) { k.Spec.Limit.Amount = "1.00" },
-			"action":  func(k *spec.Budget) { k.Spec.Limit.Action, k.Spec.Limit.BlockAt = "allow", nil },
-			"blockAt": func(k *spec.Budget) { k.Spec.Limit.BlockAt = ptr(int32(50)) },
-			"status":  func(k *spec.Budget) { k.Spec.Status = ptr("inactive") },
-			"exemption": func(k *spec.Budget) {
-				k.Spec.Exemptions = []spec.BudgetExemption{{Type: "project", Id: ptr("online-shop")}}
-			},
-		}
-		for name, mutate := range tests {
-			t.Run(name, func(t *testing.T) {
-				f := newBudgetFixture(t)
-				b := gatewayBudget(f, t)
-
-				_, err := f.svc.Update(context.Background(), budgetOU, budgetOrg, b.Name, edit(b, mutate))
-
-				assert.ErrorIs(t, err, utils.ErrBudgetReadOnly)
-				var be *BudgetError
-				require.ErrorAs(t, err, &be)
-				assert.Equal(t, utils.ErrCodeBudgetReadOnly, be.Code)
-				assert.Equal(t, "Budget is read-only", be.Message)
-			})
-		}
-	})
-}
-
 func TestBudgetService_Delete(t *testing.T) {
 	t.Run("deletes, tells gateways and audits", func(t *testing.T) {
 		f := newBudgetFixture(t)
@@ -1001,18 +942,6 @@ func TestBudgetService_Delete(t *testing.T) {
 		assert.Empty(t, f.budgets)
 		assert.Equal(t, []string{b.Name}, f.notifier.deleted)
 		assert.Equal(t, []audit.Action{audit.ActionBudgetDelete}, rec.actions())
-	})
-
-	t.Run("a gateway's budget is deleted on the gateway", func(t *testing.T) {
-		f := newBudgetFixture(t)
-		b := f.seed(t, nil)
-		b.Origin = models.BudgetOriginGateway
-		f.repo.DeleteFunc = nil // would panic
-
-		err := f.svc.Delete(context.Background(), budgetOU, b.Name)
-
-		assert.ErrorIs(t, err, utils.ErrBudgetReadOnly)
-		assert.Empty(t, f.notifier.deleted)
 	})
 
 	t.Run("a missing budget", func(t *testing.T) {

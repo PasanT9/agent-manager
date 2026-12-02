@@ -86,8 +86,6 @@ func (e *BudgetError) Unwrap() error {
 	switch e.Code {
 	case utils.ErrCodeBudgetAlreadyExists:
 		return utils.ErrBudgetAlreadyExists
-	case utils.ErrCodeBudgetReadOnly:
-		return utils.ErrBudgetReadOnly
 	case utils.ErrCodeBudgetNotFound:
 		return utils.ErrBudgetNotFound
 	case utils.ErrCodeReferenceNotFound:
@@ -131,7 +129,6 @@ const (
 	msgQuery        = "Query is invalid"
 	msgCSV          = "CSV file is invalid"
 	msgChange       = "Budget change is invalid"
-	msgReadOnly     = "Budget is read-only"
 	msgExists       = "Budget already exists"
 	msgNotFound     = "Budget not found"
 	msgNameRepeated = "Name is repeated"

@@ -391,31 +391,28 @@ export function BudgetsTab({
                         padding="none"
                         sx={{ pr: 1.5 }}
                       >
-                        {/* Gateway-made budgets are deleted on their gateway. */}
-                        {b.status?.origin !== "gatewayApi" && (
-                          <Stack
-                            className="budget-actions"
-                            direction="row"
-                            justifyContent="flex-end"
-                          >
-                            <Tooltip title="Delete">
-                              <IconButton
-                                size="small"
-                                color="error"
-                                aria-label={`Delete ${displayName ?? b.metadata.name}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  confirmDelete(
-                                    b.metadata.name,
-                                    displayName ?? b.metadata.name,
-                                  );
-                                }}
-                              >
-                                <Trash2 size={16} />
-                              </IconButton>
-                            </Tooltip>
-                          </Stack>
-                        )}
+                        <Stack
+                          className="budget-actions"
+                          direction="row"
+                          justifyContent="flex-end"
+                        >
+                          <Tooltip title="Delete">
+                            <IconButton
+                              size="small"
+                              color="error"
+                              aria-label={`Delete ${displayName ?? b.metadata.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                confirmDelete(
+                                  b.metadata.name,
+                                  displayName ?? b.metadata.name,
+                                );
+                              }}
+                            >
+                              <Trash2 size={16} />
+                            </IconButton>
+                          </Tooltip>
+                        </Stack>
                       </ListingTable.Cell>
                     )}
                   </ListingTable.Row>

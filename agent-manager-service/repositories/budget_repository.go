@@ -33,8 +33,7 @@ import (
 	"github.com/wso2/agent-manager/agent-manager-service/utils"
 )
 
-// BudgetRepository stores budgets, whoever created them: the control plane, or a gateway through
-// its own API. Names are unique in the organization.
+// BudgetRepository stores the control plane's budgets. Names are unique in the organization.
 //
 //go:generate moq -rm -fmt goimports -skip-ensure -pkg repomocks -out repomocks/budget_repository_mock.go . BudgetRepository:BudgetRepositoryMock
 type BudgetRepository interface {
@@ -55,13 +54,11 @@ type BudgetRepository interface {
 	Update(ctx context.Context, budget *models.Budget) error
 	// Delete deletes the organization's budget named name, or returns utils.ErrBudgetNotFound.
 	Delete(ctx context.Context, ouID, name string) error
-	// List returns the organization's budgets of every origin, ordered by name.
+	// List returns the organization's budgets, ordered by name.
 	List(ctx context.Context, ouID string) ([]models.Budget, error)
 	// Search returns the organization's budgets that match, ordered by display name ignoring
 	// case, then by name, and how many match before paging.
 	Search(ctx context.Context, ouID string, search BudgetSearch) ([]models.Budget, int64, error)
-	// ListForGateway returns the organization's control-plane budgets, ordered by name.
-	ListForGateway(ctx context.Context, ouID string) ([]models.Budget, error)
 }
 
 // BudgetSearch narrows and pages a budget search. An empty field does not narrow.
@@ -208,15 +205,6 @@ func (r *budgetRepository) List(ctx context.Context, ouID string) ([]models.Budg
 	var rows []budgetRow
 	if err := r.db.WithContext(ctx).Where("ou_id = ?", ouID).Order("name").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("failed to list budgets: %w", err)
-	}
-	return budgetsFromRows(rows), nil
-}
-
-func (r *budgetRepository) ListForGateway(ctx context.Context, ouID string) ([]models.Budget, error) {
-	var rows []budgetRow
-	if err := r.db.WithContext(ctx).Where("ou_id = ? AND origin = ?", ouID, models.BudgetOriginControlPlane).
-		Order("name").Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("failed to list control-plane budgets: %w", err)
 	}
 	return budgetsFromRows(rows), nil
 }

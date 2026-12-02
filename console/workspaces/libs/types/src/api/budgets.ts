@@ -102,7 +102,6 @@ export interface BudgetCurrentPeriod {
 }
 
 export interface BudgetServerStatus {
-  origin: "controlPlane" | "gatewayApi";
   currentPeriod?: BudgetCurrentPeriod;
   createdBy?: string;
   createdAt: string;

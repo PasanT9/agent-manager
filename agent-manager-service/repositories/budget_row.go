@@ -31,7 +31,6 @@ type budgetRow struct {
 	ID                uuid.UUID                `gorm:"column:id;primaryKey"`
 	OUID              string                   `gorm:"column:ou_id;not null"`
 	Name              string                   `gorm:"column:name;not null"`
-	Origin            models.BudgetOrigin      `gorm:"column:origin;not null"`
 	DisplayName       string                   `gorm:"column:display_name;not null"`
 	Description       *string                  `gorm:"column:description"`
 	Status            string                   `gorm:"column:status;not null"`
@@ -72,7 +71,7 @@ func nonNil[T any](s []T) []T {
 func newBudgetRow(b *models.Budget) budgetRow {
 	c := &b.Configuration
 	r := budgetRow{
-		ID: b.ID, OUID: b.OUID, Name: b.Name, Origin: b.Origin,
+		ID: b.ID, OUID: b.OUID, Name: b.Name,
 		DisplayName: c.DisplayName, Description: c.Description, Status: c.Status,
 		LimitAmount: c.Limit.Amount, LimitPeriod: c.Limit.Period, LimitAction: c.Limit.Action,
 		LimitBlockAt: c.Limit.BlockAt,
@@ -103,7 +102,7 @@ func (r *budgetRow) budget() models.Budget {
 		c.Warnings = &models.BudgetWarnings{Thresholds: nonNil(r.Thresholds), Channels: nonNil(r.Channels)}
 	}
 	return models.Budget{
-		ID: r.ID, OUID: r.OUID, Name: r.Name, Origin: r.Origin, Configuration: c,
+		ID: r.ID, OUID: r.OUID, Name: r.Name, Configuration: c,
 		CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
 }

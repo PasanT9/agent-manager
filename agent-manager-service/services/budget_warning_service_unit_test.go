@@ -73,7 +73,7 @@ func supportBudget(mutate func(*models.BudgetConfig)) *models.Budget {
 	if mutate != nil {
 		mutate(&cfg)
 	}
-	return &models.Budget{ID: warnBudgetID, OUID: "ou-wso2", Name: "support-llm-monthly", Origin: models.BudgetOriginControlPlane, Configuration: cfg}
+	return &models.Budget{ID: warnBudgetID, OUID: "ou-wso2", Name: "support-llm-monthly", Configuration: cfg}
 }
 
 func newWarningFixture(b *models.Budget) *warningFixture {
@@ -218,12 +218,7 @@ func TestBudgetWarning_SkipsWhatCannotWarn(t *testing.T) {
 	for name, tt := range map[string]struct {
 		budget *models.Budget
 	}{
-		"no warnings": {supportBudget(func(c *models.BudgetConfig) { c.Warnings = nil })},
-		"gateway budget without warnings": {func() *models.Budget {
-			b := supportBudget(func(c *models.BudgetConfig) { c.Warnings = nil })
-			b.Origin = models.BudgetOriginGateway
-			return b
-		}()},
+		"no warnings":       {supportBudget(func(c *models.BudgetConfig) { c.Warnings = nil })},
 		"inactive":          {supportBudget(func(c *models.BudgetConfig) { c.Status = models.BudgetStatusInactive })},
 		"unreadable amount": {supportBudget(func(c *models.BudgetConfig) { c.Limit.Amount = "a lot" })},
 		"no channels":       {supportBudget(func(c *models.BudgetConfig) { c.Warnings.Channels = []string{} })},

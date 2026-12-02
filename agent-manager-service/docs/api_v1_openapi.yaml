@@ -16122,9 +16122,7 @@ paths:
         Replaces the budget with the Budget kind sent (JSON or YAML); also disables and enables it
         (spec.status). metadata.name must be the path's budget. The period, limit.splitBy and
         filters are fixed after creation and must be sent unchanged
-        (VALIDATION_ERROR otherwise): create a new budget instead. A budget created on a gateway
-        takes only displayName, description and warnings, which gateways never get; its status,
-        limit and exemptions must be sent unchanged (BUDGET_READ_ONLY otherwise).
+        (VALIDATION_ERROR otherwise): create a new budget instead.
       operationId: updateBudget
       tags:
         - Budgets
@@ -16175,12 +16173,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-        "409":
-          description: The budget was created on a gateway and that change belongs there (BUDGET_READ_ONLY)
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
         "500":
           description: Internal server error
           content:
@@ -16216,12 +16208,6 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: No such budget in the organization (BUDGET_NOT_FOUND)
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "409":
-          description: The budget was created on a gateway (BUDGET_READ_ONLY)
           content:
             application/json:
               schema:
@@ -16619,12 +16605,8 @@ components:
       type: object
       readOnly: true
       description: Set by the server on responses
-      required: [origin, createdAt, updatedAt]
+      required: [createdAt, updatedAt]
       properties:
-        origin:
-          type: string
-          enum: [controlPlane, gatewayApi]
-          description: "gatewayApi: created on a gateway; only displayName, description and warnings change here"
         currentPeriod:
           allOf:
             - $ref: "#/components/schemas/BudgetCurrentPeriod"

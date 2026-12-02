@@ -20,8 +20,6 @@ var _ MappedNullable = &BudgetServerStatus{}
 
 // BudgetServerStatus Set by the server on responses
 type BudgetServerStatus struct {
-	// gatewayApi: created on a gateway; only displayName, description and warnings change here
-	Origin        string               `json:"origin"`
 	CurrentPeriod *BudgetCurrentPeriod `json:"currentPeriod,omitempty"`
 	CreatedBy     *string              `json:"createdBy,omitempty"`
 	CreatedAt     time.Time            `json:"createdAt"`
@@ -32,9 +30,8 @@ type BudgetServerStatus struct {
 // This constructor will assign default values to properties that have it defined,
 // and makes sure properties required by API are set, but the set of arguments
 // will change when the set of required properties is changed
-func NewBudgetServerStatus(origin string, createdAt time.Time, updatedAt time.Time) *BudgetServerStatus {
+func NewBudgetServerStatus(createdAt time.Time, updatedAt time.Time) *BudgetServerStatus {
 	this := BudgetServerStatus{}
-	this.Origin = origin
 	this.CreatedAt = createdAt
 	this.UpdatedAt = updatedAt
 	return &this
@@ -46,30 +43,6 @@ func NewBudgetServerStatus(origin string, createdAt time.Time, updatedAt time.Ti
 func NewBudgetServerStatusWithDefaults() *BudgetServerStatus {
 	this := BudgetServerStatus{}
 	return &this
-}
-
-// GetOrigin returns the Origin field value
-func (o *BudgetServerStatus) GetOrigin() string {
-	if o == nil {
-		var ret string
-		return ret
-	}
-
-	return o.Origin
-}
-
-// GetOriginOk returns a tuple with the Origin field value
-// and a boolean to check if the value has been set.
-func (o *BudgetServerStatus) GetOriginOk() (*string, bool) {
-	if o == nil {
-		return nil, false
-	}
-	return &o.Origin, true
-}
-
-// SetOrigin sets field value
-func (o *BudgetServerStatus) SetOrigin(v string) {
-	o.Origin = v
 }
 
 // GetCurrentPeriod returns the CurrentPeriod field value if set, zero value otherwise.
@@ -194,7 +167,6 @@ func (o BudgetServerStatus) MarshalJSON() ([]byte, error) {
 
 func (o BudgetServerStatus) ToMap() (map[string]interface{}, error) {
 	toSerialize := map[string]interface{}{}
-	toSerialize["origin"] = o.Origin
 	if !IsNil(o.CurrentPeriod) {
 		toSerialize["currentPeriod"] = o.CurrentPeriod
 	}

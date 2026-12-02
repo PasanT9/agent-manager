@@ -381,17 +381,6 @@ func TestBudgetImport_OnExisting(t *testing.T) {
 		}
 	})
 
-	t.Run("update refuses a gateway's budget", func(t *testing.T) {
-		f := newBudgetFixture(t)
-		b := existing(f, t)
-		b.Origin = models.BudgetOriginGateway
-
-		got, err := f.importCSV(t, importHeader+row, BudgetImportOptions{OnExisting: "update"})
-
-		require.NoError(t, err)
-		assert.Equal(t, []string{"2:name:BUDGET_READ_ONLY"}, rowErrors(got))
-	})
-
 	t.Run("a name held by another kind of resource fails the row", func(t *testing.T) {
 		f := newBudgetFixture(t)
 		f.repo.TakenNamesFunc = func(context.Context, string, []string) ([]string, error) { return []string{"shop-limit"}, nil }

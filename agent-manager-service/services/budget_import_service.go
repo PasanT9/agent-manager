@@ -537,7 +537,7 @@ func (s *budgetService) resolveExisting(ctx context.Context, ouID string, rows [
 			row.action = importSkip
 		case OnExistingUpdate:
 			if column, message := importUpdateRefusal(existing, incoming); message != "" {
-				row.fail(column, importUpdateCode(existing), message)
+				row.fail(column, utils.ErrCodeValidation, message)
 				continue
 			}
 			updated := *existing
@@ -550,12 +550,9 @@ func (s *budgetService) resolveExisting(ctx context.Context, ouID string, rows [
 	return nil
 }
 
-// importUpdateRefusal returns why a row cannot update an existing budget, and the column to fix: a
-// gateway's budget is changed only on the gateway, and what a budget covers is fixed after creation.
+// importUpdateRefusal returns why a row cannot update an existing budget, and the column to fix:
+// what a budget covers is fixed after creation.
 func importUpdateRefusal(existing, incoming *models.Budget) (column, message string) {
-	if existing.Origin != models.BudgetOriginControlPlane {
-		return csvName, msgReadOnly
-	}
 	was, now := existing.Configuration, incoming.Configuration
 	switch {
 	case was.Limit.Period != now.Limit.Period:
@@ -566,13 +563,6 @@ func importUpdateRefusal(existing, incoming *models.Budget) (column, message str
 		return "", msgChange
 	}
 	return "", ""
-}
-
-func importUpdateCode(existing *models.Budget) string {
-	if existing.Origin != models.BudgetOriginControlPlane {
-		return utils.ErrCodeBudgetReadOnly
-	}
-	return utils.ErrCodeValidation
 }
 
 // updatedBudgetConfig is a stored budget with a row's editable fields, as PUT replaces them; its

@@ -270,7 +270,7 @@ func writeBudgetError(w http.ResponseWriter, r *http.Request, err error, fallbac
 	}
 	status := http.StatusBadRequest
 	switch be.Code {
-	case utils.ErrCodeBudgetAlreadyExists, utils.ErrCodeBudgetReadOnly:
+	case utils.ErrCodeBudgetAlreadyExists:
 		status = http.StatusConflict
 	case utils.ErrCodeBudgetNotFound:
 		status = http.StatusNotFound

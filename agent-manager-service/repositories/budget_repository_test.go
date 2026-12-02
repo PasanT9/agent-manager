@@ -44,7 +44,7 @@ func budgetTestOrg(t *testing.T) string {
 func controlPlaneBudget(ouID, name string) *models.Budget {
 	displayName := "Monthly " + name
 	return &models.Budget{
-		OUID: ouID, Name: name, Origin: models.BudgetOriginControlPlane, CreatedBy: "alice@example.com",
+		OUID: ouID, Name: name, CreatedBy: "alice@example.com",
 		Configuration: models.BudgetConfig{
 			DisplayName: displayName, Status: models.BudgetStatusActive,
 			Limit: models.BudgetLimit{
@@ -62,7 +62,7 @@ func controlPlaneBudget(ouID, name string) *models.Budget {
 // plainBudget has only what a budget must have: no description, warnings, split, filters or labels.
 func plainBudget(ouID, name string) *models.Budget {
 	return &models.Budget{
-		OUID: ouID, Name: name, Origin: models.BudgetOriginControlPlane,
+		OUID: ouID, Name: name,
 		Configuration: models.BudgetConfig{
 			DisplayName: name, Status: models.BudgetStatusActive,
 			Limit:   models.BudgetLimit{Amount: "10.00", Period: models.BudgetPeriodDay, Action: models.BudgetActionAllow},
@@ -123,12 +123,12 @@ func TestBudgetRepository_StoresEachFieldInItsColumn(t *testing.T) {
 	assert.JSONEq(t, `["finops-mail"]`, *c.Channels)
 	assert.JSONEq(t, `["finance"]`, c.Labels)
 	assert.False(t, gdb.Migrator().HasColumn("budgets", "configuration"), "no stored document")
-	assert.False(t, gdb.Migrator().HasColumn("budgets", "gateway_id"), "which gateway made a budget is not kept")
+	assert.False(t, gdb.Migrator().HasColumn("budgets", "gateway_id"), "no budget belongs to a gateway")
+	assert.False(t, gdb.Migrator().HasColumn("budgets", "origin"), "every budget here was made in the control plane")
 
 	got, err := repo.Get(ctx, ouID, "llm-monthly")
 	require.NoError(t, err)
 	assert.Equal(t, b.Configuration, got.Configuration)
-	assert.Equal(t, models.BudgetOriginControlPlane, got.Origin)
 	assert.Equal(t, "alice@example.com", got.CreatedBy)
 	assert.NotEqual(t, uuid.Nil, got.ID)
 }

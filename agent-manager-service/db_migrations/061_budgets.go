@@ -28,7 +28,6 @@ var migration061 = migration{
  id UUID PRIMARY KEY,
  ou_id TEXT NOT NULL,
  name VARCHAR(255) NOT NULL,
- origin VARCHAR(16) NOT NULL,
  display_name VARCHAR(255) NOT NULL,
  description TEXT,
  status VARCHAR(16) NOT NULL,
@@ -47,8 +46,7 @@ var migration061 = migration{
  created_at TIMESTAMPTZ NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
  CONSTRAINT uq_budgets_ou_name UNIQUE (ou_id, name),
- CONSTRAINT uq_budgets_ou_id UNIQUE (ou_id, id),
- CONSTRAINT chk_budgets_origin CHECK (origin IN ('control_plane', 'gateway_api')));
+ CONSTRAINT uq_budgets_ou_id UNIQUE (ou_id, id));
  CREATE TABLE IF NOT EXISTS budget_usages (
  budget_id UUID NOT NULL,
  budget_usage_id UUID NOT NULL,

@@ -41,12 +41,12 @@ var (
 	budgetIngressGW = &models.Gateway{UUID: uuid.MustParse("0192f4c1-0000-7000-8000-000000000003"), OUID: "ou-wso2", GatewayFunctionalityType: models.GatewayRoleIngress}
 )
 
-func monthlyBudget(origin models.BudgetOrigin) *models.Budget {
+func monthlyBudget() *models.Budget {
 	desc := "Caps what support agents spend on LLMs"
 	blockAt := int32(90)
 	b := &models.Budget{
 		ID: uuid.MustParse("0192f4c1-1111-7000-8000-00000000000b"), OUID: "ou-wso2", Name: "support-llm-monthly",
-		Origin: origin, CreatedBy: "alice@wso2.com", UpdatedAt: time.Date(2026, 6, 3, 10, 30, 0, 123000, time.FixedZone("IST", 19800)),
+		CreatedBy: "alice@wso2.com", UpdatedAt: time.Date(2026, 6, 3, 10, 30, 0, 123000, time.FixedZone("IST", 19800)),
 		Configuration: models.BudgetConfig{
 			DisplayName: "Support LLM spend", Description: &desc, Status: models.BudgetStatusActive,
 			Limit:    models.BudgetLimit{Amount: "500", Period: models.BudgetPeriodMonth, Action: models.BudgetActionBlock, BlockAt: &blockAt},
@@ -87,7 +87,7 @@ func newBudgetGatewayFixture(t *testing.T, gateways ...*models.Gateway) *budgetG
 		},
 	}
 	budgetRepo := &repomocks.BudgetRepositoryMock{
-		ListForGatewayFunc: func(_ context.Context, ouID string) ([]models.Budget, error) { return f.budgets, nil },
+		ListFunc: func(_ context.Context, ouID string) ([]models.Budget, error) { return f.budgets, nil },
 	}
 	handle := func(_ context.Context, ouID string) (string, error) { return "wso2-" + ouID, nil }
 	f.svc = newBudgetGatewayService(budgetRepo, gatewayRepo, NewGatewayEventsService(f.hub), handle)
@@ -110,7 +110,7 @@ func TestBudgetGatewayService_CreatedGoesToEveryEgressGatewayOfTheOrganization(t
 	f := newBudgetGatewayFixture(t, budgetEgressGW, budgetBothGW, budgetIngressGW, otherOrg)
 	ctx := orgctx.WithResolvedOrg(context.Background(), orgctx.ResolvedOrg{OUID: "ou-wso2", OuHandle: "wso2"})
 
-	f.svc.BudgetSaved(ctx, monthlyBudget(models.BudgetOriginControlPlane), true)
+	f.svc.BudgetSaved(ctx, monthlyBudget(), true)
 
 	assert.Equal(t, []string{budgetEgressGW.UUID.String(), budgetBothGW.UUID.String()}, f.published(BudgetEventCreated),
 		"egress and both gateways of this organization; not the ingress one, not another organization's")
@@ -143,7 +143,7 @@ func TestBudgetGatewayService_CreatedGoesToEveryEgressGatewayOfTheOrganization(t
 func TestBudgetGatewayService_UpdatedAndDeleted(t *testing.T) {
 	f := newBudgetGatewayFixture(t, budgetEgressGW)
 	ctx := context.Background()
-	b := monthlyBudget(models.BudgetOriginControlPlane)
+	b := monthlyBudget()
 
 	f.svc.BudgetSaved(ctx, b, false)
 	f.svc.BudgetDeleted(ctx, b)
@@ -162,17 +162,6 @@ func TestBudgetGatewayService_UpdatedAndDeleted(t *testing.T) {
 	assert.Equal(t, models.BudgetDeletedPayload{BudgetID: b.ID.String()}, envelope.Payload)
 }
 
-func TestBudgetGatewayService_GatewayBudgetsAreNeverSentBack(t *testing.T) {
-	f := newBudgetGatewayFixture(t, budgetEgressGW, budgetBothGW)
-	b := monthlyBudget(models.BudgetOriginGateway)
-
-	f.svc.BudgetSaved(context.Background(), b, true)
-	f.svc.BudgetSaved(context.Background(), b, false)
-	f.svc.BudgetDeleted(context.Background(), b)
-
-	assert.Empty(t, f.hub.published)
-}
-
 func TestBudgetGatewayService_AFailureIsNotRetriedAndDoesNotStopTheOthers(t *testing.T) {
 	f := newBudgetGatewayFixture(t, budgetEgressGW, budgetBothGW)
 	attempts := 0
@@ -184,7 +173,7 @@ func TestBudgetGatewayService_AFailureIsNotRetriedAndDoesNotStopTheOthers(t *tes
 		return nil
 	}
 
-	f.svc.BudgetSaved(context.Background(), monthlyBudget(models.BudgetOriginControlPlane), true)
+	f.svc.BudgetSaved(context.Background(), monthlyBudget(), true)
 
 	assert.Equal(t, 2, attempts, "one attempt per gateway, none repeated")
 	assert.Equal(t, []string{budgetBothGW.UUID.String()}, f.published(BudgetEventCreated), "the second gateway still got it")
@@ -194,7 +183,7 @@ func TestBudgetGatewayService_NoEventWhenTheOrganizationHandleIsUnknown(t *testi
 	f := newBudgetGatewayFixture(t, budgetEgressGW)
 	f.svc.orgHandle = func(context.Context, string) (string, error) { return "", errors.New("identity provider down") }
 
-	f.svc.BudgetSaved(context.Background(), monthlyBudget(models.BudgetOriginControlPlane), true)
+	f.svc.BudgetSaved(context.Background(), monthlyBudget(), true)
 
 	assert.Empty(t, f.hub.published, "the gateway reads the budget when it next connects")
 }
@@ -203,10 +192,10 @@ func TestBudgetGatewayService_ForGateway(t *testing.T) {
 	f := newBudgetGatewayFixture(t, budgetEgressGW, budgetIngressGW, &models.Gateway{
 		UUID: uuid.MustParse("0192f4c1-0000-7000-8000-000000000009"), OUID: "ou-other", GatewayFunctionalityType: models.GatewayRoleEgress,
 	})
-	f.budgets = []models.Budget{*monthlyBudget(models.BudgetOriginControlPlane)}
+	f.budgets = []models.Budget{*monthlyBudget()}
 	ctx := context.Background()
 
-	t.Run("an egress gateway gets the control-plane budgets", func(t *testing.T) {
+	t.Run("an egress gateway gets the organization's budgets", func(t *testing.T) {
 		got, err := f.svc.ForGateway(ctx, "ou-wso2", budgetEgressGW.UUID.String())
 		require.NoError(t, err)
 		require.Len(t, got, 1)
@@ -233,7 +222,7 @@ func TestBudgetGatewayService_ForGateway(t *testing.T) {
 	t.Run("a storage failure is not reported as not found", func(t *testing.T) {
 		boom := errors.New("connection reset")
 		svc := newBudgetGatewayService(&repomocks.BudgetRepositoryMock{
-			ListForGatewayFunc: func(context.Context, string) ([]models.Budget, error) { return nil, boom },
+			ListFunc: func(context.Context, string) ([]models.Budget, error) { return nil, boom },
 		}, &repomocks.GatewayRepositoryMock{
 			GetByUUIDFunc: func(string) (*models.Gateway, error) { return budgetEgressGW, nil },
 		}, nil, f.svc.orgHandle)

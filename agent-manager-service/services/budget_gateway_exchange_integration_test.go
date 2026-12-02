@@ -51,7 +51,7 @@ func newExchangeOrg(t *testing.T) exchangeOrg {
 		 VALUES (?, ?, ?, 'gw.example', ?, ?, TRUE)`,
 		org.gatewayID, "gw-"+org.gatewayID.String()[:8], "gateway", models.GatewayRoleEgress, org.ouID).Error)
 	org.budget = &models.Budget{
-		OUID: org.ouID, Name: "support-llm-monthly", Origin: models.BudgetOriginControlPlane, CreatedBy: "alice@wso2.com",
+		OUID: org.ouID, Name: "support-llm-monthly", CreatedBy: "alice@wso2.com",
 		Configuration: models.BudgetConfig{
 			DisplayName: "Support LLM spend", Status: models.BudgetStatusActive,
 			Limit:      models.BudgetLimit{Amount: "500", Period: models.BudgetPeriodMonth, Action: models.BudgetActionBlock},

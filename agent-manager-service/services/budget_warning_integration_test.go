@@ -69,7 +69,7 @@ func newWarningOrg(t *testing.T) *warningOrg {
 		o.destinations[name] = d.ID
 	}
 	o.budget = &models.Budget{
-		OUID: o.ouID, Name: "support-llm-monthly", Origin: models.BudgetOriginControlPlane, CreatedBy: "alice@wso2.com",
+		OUID: o.ouID, Name: "support-llm-monthly", CreatedBy: "alice@wso2.com",
 		Configuration: models.BudgetConfig{
 			DisplayName: "Support LLM spend", Status: models.BudgetStatusActive,
 			Limit:      models.BudgetLimit{Amount: "1000.00", Period: models.BudgetPeriodMonth, Action: models.BudgetActionBlock},

@@ -117,9 +117,6 @@ func (s *budgetGatewayService) handleOf(ctx context.Context, ouID string) (strin
 }
 
 func (s *budgetGatewayService) BudgetSaved(ctx context.Context, b *models.Budget, created bool) {
-	if b.Origin != models.BudgetOriginControlPlane {
-		return
-	}
 	handle, err := s.handleOf(ctx, b.OUID)
 	if err != nil {
 		slog.Error("Failed to build a budget event; gateways get the budget when they next connect",
@@ -141,13 +138,9 @@ func (s *budgetGatewayService) BudgetDeleted(ctx context.Context, b *models.Budg
 	})
 }
 
-// send hands a control-plane budget's event to every egress gateway of its organization. A failure
-// is logged and not retried: a gateway that misses an event reads the budgets when it connects.
-// Gateways' own budgets are never sent back to them.
+// send hands a budget's event to every egress gateway of its organization. A failure is logged and
+// not retried: a gateway that misses an event reads the budgets when it connects.
 func (s *budgetGatewayService) send(ctx context.Context, b *models.Budget, eventType string, send func(gatewayID string) error) {
-	if b.Origin != models.BudgetOriginControlPlane {
-		return
-	}
 	gateways, err := s.gatewayRepo.GetByOrganizationID(ctx, b.OUID)
 	if err != nil {
 		slog.Error("Failed to list the gateways for a budget event; they get the budget when they next connect",
@@ -181,7 +174,7 @@ func (s *budgetGatewayService) ForGateway(ctx context.Context, ouID, gatewayID s
 	if !gateway.IsEgressCapable() {
 		return out, nil
 	}
-	budgets, err := s.budgetRepo.ListForGateway(ctx, ouID)
+	budgets, err := s.budgetRepo.List(ctx, ouID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list budgets: %w", err)
 	}

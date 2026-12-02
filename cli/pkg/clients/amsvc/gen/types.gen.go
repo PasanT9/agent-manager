@@ -472,24 +472,6 @@ func (e BudgetLimitPeriod) Valid() bool {
 	}
 }
 
-// Defines values for BudgetServerStatusOrigin.
-const (
-	ControlPlane BudgetServerStatusOrigin = "controlPlane"
-	GatewayApi   BudgetServerStatusOrigin = "gatewayApi"
-)
-
-// Valid indicates whether the value is a known member of the BudgetServerStatusOrigin enum.
-func (e BudgetServerStatusOrigin) Valid() bool {
-	switch e {
-	case ControlPlane:
-		return true
-	case GatewayApi:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for BudgetSpecStatus.
 const (
 	BudgetSpecStatusActive   BudgetSpecStatus = "active"
@@ -3574,14 +3556,8 @@ type BudgetServerStatus struct {
 
 	// CurrentPeriod Spend this period; always returned, zero before any usage.
 	CurrentPeriod *BudgetCurrentPeriod `json:"currentPeriod,omitempty"`
-
-	// Origin gatewayApi: created on a gateway; only displayName, description and warnings change here
-	Origin    BudgetServerStatusOrigin `json:"origin"`
-	UpdatedAt time.Time                `json:"updatedAt"`
+	UpdatedAt     time.Time            `json:"updatedAt"`
 }
-
-// BudgetServerStatusOrigin gatewayApi: created on a gateway; only displayName, description and warnings change here
-type BudgetServerStatusOrigin string
 
 // BudgetSpec defines model for BudgetSpec.
 type BudgetSpec struct {

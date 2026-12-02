@@ -285,7 +285,7 @@ func TestBudgetMessages_VocabularyIsGeneric(t *testing.T) {
 	for _, m := range []string{
 		msgBudget, msgName, msgDescription, msgStatus, msgLabel, msgLabels, msgText, msgOrg, msgAmount, msgPeriod,
 		msgAction, msgBlockPoint, msgSplit, msgFilter, msgFilters, msgExemption, msgExemptions, msgThresholds,
-		msgChannels, msgExpression, msgQuery, msgCSV, msgChange, msgReadOnly, msgExists, msgNotFound, msgNameRepeated,
+		msgChannels, msgExpression, msgQuery, msgCSV, msgChange, msgExists, msgNotFound, msgNameRepeated,
 	} {
 		assertGenericMessage(t, m, m)
 	}

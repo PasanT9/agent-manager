@@ -81,7 +81,6 @@ const budget = (
     ...over,
   },
   status: status ?? {
-    origin: "controlPlane",
     currentPeriod: {
       periodStart: "2026-11-01",
       spent: "329.00",
@@ -194,7 +193,6 @@ describe("BudgetsTab", () => {
         "fresh",
         {},
         {
-          origin: "controlPlane",
           createdAt: "2026-11-26T00:00:00Z",
           updatedAt: "2026-11-26T00:00:00Z",
         },
@@ -271,7 +269,9 @@ describe("BudgetsTab", () => {
   it("opens a row with the keyboard: Tab reaches it, Enter and Space open it", () => {
     const onOpen = vi.fn();
     renderTab({ onOpen });
-    const row = screen.getByText("Budget azure-eu-monthly").closest("tr") as HTMLElement;
+    const row = screen
+      .getByText("Budget azure-eu-monthly")
+      .closest("tr") as HTMLElement;
     expect(row).toHaveAttribute("tabindex", "0");
     fireEvent.keyDown(row, { key: "Enter" });
     fireEvent.keyDown(row, { key: " " });
@@ -292,27 +292,6 @@ describe("BudgetsTab", () => {
 
   it("does not offer Delete without the permission", () => {
     hoisted.access = new Set();
-    renderTab();
-    expect(screen.queryByLabelText(/^Delete /)).not.toBeInTheDocument();
-  });
-
-  it("does not offer Delete on a budget made on a gateway", () => {
-    hoisted.state.data = list([
-      budget(
-        "edge-hourly",
-        {},
-        {
-          origin: "gatewayApi",
-          currentPeriod: {
-            periodStart: "2026-11-01",
-            spent: "1.00",
-            unpricedRequests: 0,
-          },
-          createdAt: "2026-11-01T00:00:00Z",
-          updatedAt: "2026-11-01T00:00:00Z",
-        },
-      ),
-    ]);
     renderTab();
     expect(screen.queryByLabelText(/^Delete /)).not.toBeInTheDocument();
   });

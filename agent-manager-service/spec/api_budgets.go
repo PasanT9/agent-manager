@@ -292,17 +292,6 @@ func (a *BudgetsAPIService) DeleteBudgetExecute(r ApiDeleteBudgetRequest) (*http
 			newErr.model = v
 			return localVarHTTPResponse, newErr
 		}
-		if localVarHTTPResponse.StatusCode == 409 {
-			var v ErrorResponse
-			err = a.client.decode(&v, localVarBody, localVarHTTPResponse.Header.Get("Content-Type"))
-			if err != nil {
-				newErr.error = err.Error()
-				return localVarHTTPResponse, newErr
-			}
-			newErr.error = formatErrorMessage(localVarHTTPResponse.Status, &v)
-			newErr.model = v
-			return localVarHTTPResponse, newErr
-		}
 		if localVarHTTPResponse.StatusCode == 500 {
 			var v ErrorResponse
 			err = a.client.decode(&v, localVarBody, localVarHTTPResponse.Header.Get("Content-Type"))
@@ -1048,9 +1037,7 @@ UpdateBudget Update a budget
 Replaces the budget with the Budget kind sent (JSON or YAML); also disables and enables it
 (spec.status). metadata.name must be the path's budget. The period, limit.splitBy and
 filters are fixed after creation and must be sent unchanged
-(VALIDATION_ERROR otherwise): create a new budget instead. A budget created on a gateway
-takes only displayName, description and warnings, which gateways never get; its status,
-limit and exemptions must be sent unchanged (BUDGET_READ_ONLY otherwise).
+(VALIDATION_ERROR otherwise): create a new budget instead.
 
 	@param ctx context.Context - for authentication, logging, cancellation, deadlines, tracing, etc. Passed from http.Request or context.Background().
 	@param orgName Organization name
@@ -1157,17 +1144,6 @@ func (a *BudgetsAPIService) UpdateBudgetExecute(r ApiUpdateBudgetRequest) (*Budg
 			return localVarReturnValue, localVarHTTPResponse, newErr
 		}
 		if localVarHTTPResponse.StatusCode == 404 {
-			var v ErrorResponse
-			err = a.client.decode(&v, localVarBody, localVarHTTPResponse.Header.Get("Content-Type"))
-			if err != nil {
-				newErr.error = err.Error()
-				return localVarReturnValue, localVarHTTPResponse, newErr
-			}
-			newErr.error = formatErrorMessage(localVarHTTPResponse.Status, &v)
-			newErr.model = v
-			return localVarReturnValue, localVarHTTPResponse, newErr
-		}
-		if localVarHTTPResponse.StatusCode == 409 {
 			var v ErrorResponse
 			err = a.client.decode(&v, localVarBody, localVarHTTPResponse.Header.Get("Content-Type"))
 			if err != nil {
