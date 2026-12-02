@@ -19,8 +19,7 @@ package dbmigrations
 import "gorm.io/gorm"
 
 // Cost usages hold what LLM traffic cost per organization, month and combination of dimensions,
-// as the sum of the cost increments gateways report. cost_report_cursors keeps, per organization and
-// sender (a gateway controller process), the last applied batch number, so a batch is applied once.
+// as the sum of the cost increments gateways report.
 // The dimensions (project, agent, apiKey,
 // user, llmProvider, model) are one JSON object, a key absent when unknown, so a new dimension
 // needs no migration.
@@ -38,12 +37,6 @@ var migration062 = migration{
  updated_at TIMESTAMPTZ NOT NULL,
  PRIMARY KEY (ou_id, month, cost_key));
  CREATE INDEX IF NOT EXISTS idx_cost_usages_month ON cost_usages(month);
- CREATE TABLE IF NOT EXISTS cost_report_cursors (
- ou_id TEXT NOT NULL,
- source VARCHAR(64) NOT NULL,
- last_seq BIGINT NOT NULL,
- updated_at TIMESTAMPTZ NOT NULL,
- PRIMARY KEY (ou_id, source));
  `).Error
 	},
 }

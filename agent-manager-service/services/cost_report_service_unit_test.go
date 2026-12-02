@@ -50,9 +50,8 @@ func juneCost(key, cost string, missing, unavailable int64) models.ReportedCostU
 }
 
 type appliedBatch struct {
-	ou, source string
-	seq        int64
-	rows       []models.CostUsage
+	ou   string
+	rows []models.CostUsage
 }
 
 // costReportFixture is a cost report service over a mocked repository that keeps a log of calls, in order
@@ -66,23 +65,22 @@ type costReportFixture struct {
 	acks    []models.CostAck
 	cut     []string // "<ou>@<month>" per DeleteBefore
 
-	duplicate bool
-	applyErr  error
-	replyErr  error
-	gatewayQ  int
+	applyErr error
+	replyErr error
+	gatewayQ int
 }
 
 func newCostReportFixture(t *testing.T) *costReportFixture {
 	t.Helper()
 	f := &costReportFixture{now: time.Date(2026, time.June, 17, 9, 0, 0, 0, time.UTC)}
 	repo := &repomocks.CostUsageRepositoryMock{
-		ApplyBatchFunc: func(_ context.Context, ou, source string, seq int64, rows []models.CostUsage) (bool, error) {
+		AddFunc: func(_ context.Context, ou string, rows []models.CostUsage) error {
 			f.events = append(f.events, "apply")
 			if f.applyErr != nil {
-				return false, f.applyErr
+				return f.applyErr
 			}
-			f.batches = append(f.batches, appliedBatch{ou, source, seq, rows})
-			return !f.duplicate, nil
+			f.batches = append(f.batches, appliedBatch{ou, rows})
+			return nil
 		},
 		DeleteBeforeFunc: func(_ context.Context, ou string, before time.Time) (int64, error) {
 			f.cut = append(f.cut, ou+"@"+before.Format(time.DateOnly))
@@ -149,8 +147,6 @@ func TestCostReportService_AppliedBatchIsAcknowledgedAfterTheCommit(t *testing.T
 	require.Len(t, f.batches, 1)
 	b := f.batches[0]
 	assert.Equal(t, "ou-wso2", b.ou, "the gateway's organization")
-	assert.Equal(t, costSrc, b.source)
-	assert.EqualValues(t, 7, b.seq)
 	require.Len(t, b.rows, 2)
 	assert.Equal(t, "42.10", b.rows[0].Cost)
 	assert.Equal(t, models.CostDimensions{
@@ -174,13 +170,40 @@ func TestCostReportService_AckJSONShape(t *testing.T) {
 	assert.JSONEq(t, `{"type":"cost.ack","payload":{"source":"s","seq":3,"status":"duplicate","applied":0,"skipped":0}}`, string(b))
 }
 
-func TestCostReportService_DuplicateIsAcknowledgedAsDuplicate(t *testing.T) {
+func TestCostReportService_ARepeatedOrOlderBatchIsADuplicate(t *testing.T) {
 	f := newCostReportFixture(t)
-	f.duplicate = true
+	for _, step := range []struct {
+		seq  uint64
+		want string
+	}{{4, "applied"}, {4, "duplicate"}, {3, "duplicate"}, {9, "applied"}, {5, "duplicate"}, {10, "applied"}} {
+		f.acks = nil
+		f.send(t, usageGatewayWSO2, costSrc, step.seq, juneCost(costKey1, "1", 0, 0))
+		assert.Equal(t, step.want, f.onlyAck(t).Status, "seq %d", step.seq)
+	}
+	assert.Len(t, f.batches, 3, "only seq 4, 9 and 10 reach the database; a gap is accepted")
 
-	f.send(t, usageGatewayWSO2, costSrc, 4, juneCost(costKey1, "1", 0, 0))
+	f.acks = nil
+	f.send(t, usageGatewayWSO2, "another-source", 1, juneCost(costKey1, "1", 0, 0))
+	assert.Equal(t, models.CostAck{Source: "another-source", Seq: 1, Status: "applied", Applied: 1}, f.onlyAck(t))
+}
 
-	assert.Equal(t, models.CostAck{Source: costSrc, Seq: 4, Status: "duplicate"}, f.onlyAck(t))
+func TestCostReportService_AnIdleSenderIsForgotten(t *testing.T) {
+	f := newCostReportFixture(t)
+	send := func(source string, seq uint64) string {
+		f.acks = nil
+		f.send(t, usageGatewayWSO2, source, seq, juneCost(costKey1, "1", 0, 0))
+		return f.onlyAck(t).Status
+	}
+	send("idle", 1)
+	send("active", 1)
+
+	f.now = f.now.Add(costSenderRetention - time.Hour)
+	assert.Equal(t, "duplicate", send("active", 1))
+	f.now = f.now.Add(2 * time.Hour)
+	send("new", 1) // a new sender: the idle ones are forgotten
+
+	assert.Len(t, f.svc.senders, 2)
+	assert.Equal(t, "duplicate", send("active", 1), "a sender heard from lately stays")
 }
 
 func TestCostReportService_NoAckWhenTheCommitFails(t *testing.T) {

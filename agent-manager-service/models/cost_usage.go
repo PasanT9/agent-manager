@@ -95,16 +95,3 @@ type CostUsage struct {
 
 // TableName returns the table name for the CostUsage model.
 func (CostUsage) TableName() string { return "cost_usages" }
-
-// CostReportCursor is the last cost batch applied from one sender: a gateway controller process
-// (Source, a random UUID per start) of one organization. A batch whose Seq is not above LastSeq was
-// applied already.
-type CostReportCursor struct {
-	OUID      string    `gorm:"column:ou_id;primaryKey"`
-	Source    string    `gorm:"column:source;primaryKey"`
-	LastSeq   int64     `gorm:"column:last_seq;not null"`
-	UpdatedAt time.Time `gorm:"column:updated_at;not null"`
-}
-
-// TableName returns the table name for the CostReportCursor model.
-func (CostReportCursor) TableName() string { return "cost_report_cursors" }

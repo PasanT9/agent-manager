@@ -42,9 +42,10 @@ const costBatchTimeout = 30 * time.Second
 
 // CostReportService applies the cost batches gateways send (cost.report) exactly once and
 // acknowledges them (cost.ack). A batch holds the cost INCREMENTS since the previous acknowledged
-// batch of its source (a gateway controller process) and is numbered: the control plane keeps the
-// last applied number per (organization, source) and applies a batch in one transaction with that
-// cursor, so a batch delivered twice, concurrently or after a retry is added once. The
+// batch of its source (a gateway controller process) and is numbered: the control plane remembers
+// the last number it added per (organization, source), so a batch delivered twice, concurrently or
+// after a retry is added once. The numbers are kept in this process's memory only: a batch added
+// just before a restart, or by another replica, and then sent again is added again. The
 // acknowledgement is sent only after the commit, on the connection that sent the batch. A failure
 // the gateway can survive (the database is unreachable, the process is stopping) sends no
 // acknowledgement: the gateway sends the same batch again. The path is synchronous per batch; a
@@ -63,6 +64,10 @@ type costReportService struct {
 	retentionMu sync.Mutex
 	keptFrom    map[string]time.Time
 
+	// senders remembers the last batch added of each gateway controller process.
+	sendersMu sync.Mutex
+	senders   map[costSenderKey]*costSender
+
 	// skipLog limits the log lines about rows that are skipped: a gateway that keeps sending the
 	// same bad row must not fill the log.
 	skipLog logLimiter
@@ -72,6 +77,7 @@ type costReportService struct {
 func NewCostReportService(repo repositories.CostUsageRepository, gatewayRepo repositories.GatewayRepository) CostReportService {
 	return &costReportService{
 		repo: repo, orgs: gatewayOrgs{repo: gatewayRepo}, now: time.Now, keptFrom: map[string]time.Time{},
+		senders: map[costSenderKey]*costSender{},
 	}
 }
 
@@ -125,7 +131,7 @@ func (s *costReportService) apply(ctx context.Context, gatewayID string, payload
 	}
 	rows, skipped := s.validate(ouID, msg.Rows, log)
 	log = log.With("source", msg.Source, "seq", msg.Seq)
-	applied, err := s.repo.ApplyBatch(ctx, ouID, msg.Source, int64(msg.Seq), rows)
+	applied, err := s.addOnce(ctx, ouID, msg.Source, msg.Seq, rows)
 	if err != nil {
 		if isDataError(err) {
 			// The database refuses this batch's data (for example a sum that no longer fits its
@@ -146,6 +152,56 @@ func (s *costReportService) apply(ctx context.Context, gatewayID string, payload
 	}
 	log.Debug("Cost batch applied", "rows", len(rows), "skipped", skipped)
 	return models.CostAck{Source: msg.Source, Seq: msg.Seq, Status: models.CostAckApplied, Applied: len(rows), Skipped: skipped}, true
+}
+
+// costSenderRetention is how long a sender is remembered without a batch. A sender has one batch in
+// flight, so its next batch shows the last one's acknowledgement arrived; the number of a sender that
+// never sends again (a restarted gateway controller) is forgotten after this.
+const costSenderRetention = 60 * 24 * time.Hour
+
+type costSenderKey struct{ ouID, source string }
+
+// costSender is the last cost batch added of one gateway controller process.
+type costSender struct {
+	mu      sync.Mutex // one batch of a sender is added at a time
+	lastSeq uint64     // guarded by mu
+	seenAt  time.Time  // guarded by costReportService.sendersMu
+}
+
+// addOnce adds a batch's rows unless its sender's batch of this or a later number was added already
+// (false). A gap in the numbers is accepted. A batch that fails is not remembered.
+func (s *costReportService) addOnce(ctx context.Context, ouID, source string, seq uint64, rows []models.CostUsage) (bool, error) {
+	sender := s.sender(costSenderKey{ouID, source})
+	// A second delivery that arrives while the first is being added waits for it.
+	sender.mu.Lock()
+	defer sender.mu.Unlock()
+	if seq <= sender.lastSeq {
+		return false, nil
+	}
+	if err := s.repo.Add(ctx, ouID, rows); err != nil {
+		return false, err
+	}
+	sender.lastSeq = seq
+	return true, nil
+}
+
+// sender returns what is remembered of a sender. A new sender is when the idle ones are forgotten.
+func (s *costReportService) sender(key costSenderKey) *costSender {
+	s.sendersMu.Lock()
+	defer s.sendersMu.Unlock()
+	now := s.now()
+	sender := s.senders[key]
+	if sender == nil {
+		for k, old := range s.senders {
+			if now.Sub(old.seenAt) > costSenderRetention {
+				delete(s.senders, k)
+			}
+		}
+		sender = &costSender{}
+		s.senders[key] = sender
+	}
+	sender.seenAt = now
+	return sender
 }
 
 // rejected builds the acknowledgement of a batch that is dropped as a whole.

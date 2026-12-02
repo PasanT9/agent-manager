@@ -17,8 +17,8 @@ import (
 //
 //		// make and configure a mocked repositories.CostUsageRepository
 //		mockedCostUsageRepository := &CostUsageRepositoryMock{
-//			ApplyBatchFunc: func(ctx context.Context, ouID string, source string, seq int64, rows []models.CostUsage) (bool, error) {
-//				panic("mock out the ApplyBatch method")
+//			AddFunc: func(ctx context.Context, ouID string, rows []models.CostUsage) error {
+//				panic("mock out the Add method")
 //			},
 //			DeleteBeforeFunc: func(ctx context.Context, ouID string, before time.Time) (int64, error) {
 //				panic("mock out the DeleteBefore method")
@@ -33,8 +33,8 @@ import (
 //
 //	}
 type CostUsageRepositoryMock struct {
-	// ApplyBatchFunc mocks the ApplyBatch method.
-	ApplyBatchFunc func(ctx context.Context, ouID string, source string, seq int64, rows []models.CostUsage) (bool, error)
+	// AddFunc mocks the Add method.
+	AddFunc func(ctx context.Context, ouID string, rows []models.CostUsage) error
 
 	// DeleteBeforeFunc mocks the DeleteBefore method.
 	DeleteBeforeFunc func(ctx context.Context, ouID string, before time.Time) (int64, error)
@@ -44,16 +44,12 @@ type CostUsageRepositoryMock struct {
 
 	// calls tracks calls to the methods.
 	calls struct {
-		// ApplyBatch holds details about calls to the ApplyBatch method.
-		ApplyBatch []struct {
+		// Add holds details about calls to the Add method.
+		Add []struct {
 			// Ctx is the ctx argument value.
 			Ctx context.Context
 			// OuID is the ouID argument value.
 			OuID string
-			// Source is the source argument value.
-			Source string
-			// Seq is the seq argument value.
-			Seq int64
 			// Rows is the rows argument value.
 			Rows []models.CostUsage
 		}
@@ -76,56 +72,48 @@ type CostUsageRepositoryMock struct {
 			From time.Time
 		}
 	}
-	lockApplyBatch   sync.RWMutex
+	lockAdd          sync.RWMutex
 	lockDeleteBefore sync.RWMutex
 	lockSince        sync.RWMutex
 }
 
-// ApplyBatch calls ApplyBatchFunc.
-func (mock *CostUsageRepositoryMock) ApplyBatch(ctx context.Context, ouID string, source string, seq int64, rows []models.CostUsage) (bool, error) {
-	if mock.ApplyBatchFunc == nil {
-		panic("CostUsageRepositoryMock.ApplyBatchFunc: method is nil but CostUsageRepository.ApplyBatch was just called")
+// Add calls AddFunc.
+func (mock *CostUsageRepositoryMock) Add(ctx context.Context, ouID string, rows []models.CostUsage) error {
+	if mock.AddFunc == nil {
+		panic("CostUsageRepositoryMock.AddFunc: method is nil but CostUsageRepository.Add was just called")
 	}
 	callInfo := struct {
-		Ctx    context.Context
-		OuID   string
-		Source string
-		Seq    int64
-		Rows   []models.CostUsage
+		Ctx  context.Context
+		OuID string
+		Rows []models.CostUsage
 	}{
-		Ctx:    ctx,
-		OuID:   ouID,
-		Source: source,
-		Seq:    seq,
-		Rows:   rows,
+		Ctx:  ctx,
+		OuID: ouID,
+		Rows: rows,
 	}
-	mock.lockApplyBatch.Lock()
-	mock.calls.ApplyBatch = append(mock.calls.ApplyBatch, callInfo)
-	mock.lockApplyBatch.Unlock()
-	return mock.ApplyBatchFunc(ctx, ouID, source, seq, rows)
+	mock.lockAdd.Lock()
+	mock.calls.Add = append(mock.calls.Add, callInfo)
+	mock.lockAdd.Unlock()
+	return mock.AddFunc(ctx, ouID, rows)
 }
 
-// ApplyBatchCalls gets all the calls that were made to ApplyBatch.
+// AddCalls gets all the calls that were made to Add.
 // Check the length with:
 //
-//	len(mockedCostUsageRepository.ApplyBatchCalls())
-func (mock *CostUsageRepositoryMock) ApplyBatchCalls() []struct {
-	Ctx    context.Context
-	OuID   string
-	Source string
-	Seq    int64
-	Rows   []models.CostUsage
+//	len(mockedCostUsageRepository.AddCalls())
+func (mock *CostUsageRepositoryMock) AddCalls() []struct {
+	Ctx  context.Context
+	OuID string
+	Rows []models.CostUsage
 } {
 	var calls []struct {
-		Ctx    context.Context
-		OuID   string
-		Source string
-		Seq    int64
-		Rows   []models.CostUsage
+		Ctx  context.Context
+		OuID string
+		Rows []models.CostUsage
 	}
-	mock.lockApplyBatch.RLock()
-	calls = mock.calls.ApplyBatch
-	mock.lockApplyBatch.RUnlock()
+	mock.lockAdd.RLock()
+	calls = mock.calls.Add
+	mock.lockAdd.RUnlock()
 	return calls
 }
 

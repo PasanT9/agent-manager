@@ -63,7 +63,6 @@ func newExchangeOrg(t *testing.T) exchangeOrg {
 	t.Cleanup(func() {
 		gdb.Exec(`DELETE FROM budgets WHERE ou_id = ?`, org.ouID)
 		gdb.Exec(`DELETE FROM cost_usages WHERE ou_id = ?`, org.ouID)
-		gdb.Exec(`DELETE FROM cost_report_cursors WHERE ou_id = ?`, org.ouID)
 		gdb.Exec(`DELETE FROM model_prices WHERE ou_id = ?`, org.ouID)
 		gdb.Exec(`DELETE FROM gateways WHERE ou_id = ?`, org.ouID)
 	})

@@ -18,7 +18,6 @@ package repositories
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/big"
 	"slices"
@@ -28,32 +27,24 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"github.com/wso2/agent-manager/agent-manager-service/models"
 	"github.com/wso2/agent-manager/agent-manager-service/utils"
 )
-
-// CostCursorRetention is how long a cost report cursor is kept without a batch: the purge of old
-// months also deletes the cursors idle for this long.
-const CostCursorRetention = 60 * 24 * time.Hour
 
 // CostUsageRepository keeps what LLM traffic cost per organization, month and combination of
 // values.
 //
 //go:generate moq -rm -fmt goimports -skip-ensure -pkg repomocks -out repomocks/cost_usage_repository_mock.go . CostUsageRepository:CostUsageRepositoryMock
 type CostUsageRepository interface {
-	// ApplyBatch applies one cost batch of a sender exactly once, in one transaction: it locks the
-	// sender's cursor (organization, source); a seq not above the cursor's last_seq is a duplicate
-	// and changes nothing (false); otherwise it ADDS each row's increments to the row of its
-	// (organization, month, cost key), exactly (decimal addition in the database), sets last_seq to
-	// seq and commits (true). Rows of the batch with the same key are summed first. A gap in seq is
-	// accepted. Any error leaves cursor and rows unchanged, so the same batch can be sent again.
-	ApplyBatch(ctx context.Context, ouID, source string, seq int64, rows []models.CostUsage) (bool, error)
+	// Add adds each row's increments to the row of its (organization, month, cost key), exactly
+	// (decimal addition in the database), in one transaction: on any error no row changes. Rows with
+	// the same key are summed first.
+	Add(ctx context.Context, ouID string, rows []models.CostUsage) error
 	// Since returns the organization's rows of the months starting at or after from.
 	Since(ctx context.Context, ouID string, from time.Time) ([]models.CostUsage, error)
-	// DeleteBefore deletes the organization's rows of months before before, and its cursors not
-	// updated for CostCursorRetention. It returns how many rows went.
+	// DeleteBefore deletes the organization's rows of months before before. It returns how many
+	// rows went.
 	DeleteBefore(ctx context.Context, ouID string, before time.Time) (int64, error)
 }
 
@@ -111,49 +102,19 @@ func sumCostRows(rows []models.CostUsage, now time.Time) ([]models.CostUsage, er
 	return out, nil
 }
 
-func (r *costUsageRepository) ApplyBatch(ctx context.Context, ouID, source string, seq int64, rows []models.CostUsage) (bool, error) {
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	batch, err := sumCostRows(rows, now)
+func (r *costUsageRepository) Add(ctx context.Context, ouID string, rows []models.CostUsage) error {
+	batch, err := sumCostRows(rows, time.Now().UTC().Truncate(time.Microsecond))
 	if err != nil {
-		return false, err
+		return err
 	}
-	applied := false
-	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		applied = false
-		// The cursor is created at 0 if the sender is new; a concurrent delivery of the same batch
-		// waits here for the first one to commit, then reads its last_seq.
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).
-			Create(&models.CostReportCursor{OUID: ouID, Source: source, LastSeq: 0, UpdatedAt: now}).Error; err != nil {
-			return fmt.Errorf("failed to create cost report cursor: %w", err)
-		}
-		var cursor models.CostReportCursor
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("ou_id = ? AND source = ?", ouID, source).Take(&cursor).Error; err != nil {
-			return fmt.Errorf("failed to lock cost report cursor: %w", err)
-		}
-		if seq <= cursor.LastSeq {
-			return nil
-		}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for chunk := range slices.Chunk(batch, costInsertBatchSize) {
 			if err := addCostRows(tx, ouID, chunk); err != nil {
 				return err
 			}
 		}
-		res := tx.Model(&models.CostReportCursor{}).Where("ou_id = ? AND source = ?", ouID, source).
-			Updates(map[string]any{"last_seq": seq, "updated_at": now})
-		if res.Error != nil {
-			return fmt.Errorf("failed to advance cost report cursor: %w", res.Error)
-		}
-		if res.RowsAffected != 1 {
-			return errors.New("cost report cursor vanished")
-		}
-		applied = true
 		return nil
 	})
-	if err != nil {
-		return false, err
-	}
-	return applied, nil
 }
 
 // addCostRows adds rows to their stored rows with one statement. The sum is exact: PostgreSQL adds
@@ -192,21 +153,9 @@ func (r *costUsageRepository) Since(ctx context.Context, ouID string, from time.
 }
 
 func (r *costUsageRepository) DeleteBefore(ctx context.Context, ouID string, before time.Time) (int64, error) {
-	var deleted int64
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		res := tx.Where("ou_id = ? AND month < ?", ouID, before.UTC()).Delete(&models.CostUsage{})
-		if res.Error != nil {
-			return fmt.Errorf("failed to delete old cost usage: %w", res.Error)
-		}
-		deleted = res.RowsAffected
-		idle := time.Now().UTC().Add(-CostCursorRetention)
-		if err := tx.Where("ou_id = ? AND updated_at < ?", ouID, idle).Delete(&models.CostReportCursor{}).Error; err != nil {
-			return fmt.Errorf("failed to delete idle cost report cursors: %w", err)
-		}
-		return nil
-	})
-	if err != nil {
-		return 0, err
+	res := r.db.WithContext(ctx).Where("ou_id = ? AND month < ?", ouID, before.UTC()).Delete(&models.CostUsage{})
+	if res.Error != nil {
+		return 0, fmt.Errorf("failed to delete old cost usage: %w", res.Error)
 	}
-	return deleted, nil
+	return res.RowsAffected, nil
 }
