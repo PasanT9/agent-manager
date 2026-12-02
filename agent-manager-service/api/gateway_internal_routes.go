@@ -56,9 +56,7 @@ func RegisterGatewayInternalRoutes(rr *middleware.RouteRegistrar, ctrl controlle
 	// Gateway manifest endpoint
 	rr.HandleFuncWithValidation("POST /gateways/{gatewayId}/manifest", ctrl.PushGatewayManifest)
 
-	// What a gateway reports about its budgets and prices: the budgets it created through its own
-	// API, and its model price file.
-	rr.HandleFuncWithValidation("POST /gateways/{gatewayId}/resources", ctrl.SyncGatewayResources)
+	// What a gateway reports about its prices: its model price file.
 	rr.HandleFuncWithValidation("POST /gateways/{gatewayId}/pricing", ctrl.PushPricing)
 
 	// LLM Provider endpoints

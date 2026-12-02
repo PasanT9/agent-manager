@@ -120,7 +120,6 @@ var gatewayInternalRoutes = []string{
 	"GET /applications",
 	"GET /budgets",
 	"POST /gateways/{gatewayId}/manifest",
-	"POST /gateways/{gatewayId}/resources",
 	"POST /gateways/{gatewayId}/pricing",
 	"GET /llm-providers/{providerId}",
 	"GET /llm-proxies/{proxyId}",

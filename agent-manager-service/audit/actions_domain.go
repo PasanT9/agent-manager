@@ -159,10 +159,9 @@ const (
 	ActionGatewaySetIdentityProvider    Action = "gateway:set-identity-provider"
 	ActionGatewayRemoveIdentityProvider Action = "gateway:remove-identity-provider"
 	ActionGatewayPushManifest           Action = "gateway:push-manifest"
-	// A gateway reporting its model price file, and the budgets it holds. Both
-	// arrive on the internal server, authenticated by the gateway's key.
-	ActionGatewayPushPricing   Action = "gateway:push-pricing"
-	ActionGatewaySyncResources Action = "gateway:sync-resources"
+	// A gateway reporting its model price file. It arrives on the internal server,
+	// authenticated by the gateway's key.
+	ActionGatewayPushPricing Action = "gateway:push-pricing"
 
 	// A gateway's startup sync: fetching its deployments, secrets resolved, and
 	// asking which artifacts still exist.
@@ -652,13 +651,6 @@ func init() {
 		"modelCount":   KindCount,
 		"addedCount":   KindCount,
 		"updatedCount": KindCount,
-	})
-	// A gateway pushing the budgets it holds: how many resources the push held and
-	// how many were refused.
-	Register(ActionGatewaySyncResources, ClassConfig, SeverityInfo)
-	RegisterDetailSchema(ActionGatewaySyncResources, map[string]FieldKind{
-		"resourceCount": KindCount,
-		"failedCount":   KindCount,
 	})
 
 	// A read of deployment content that carries upstream secrets, so a notice

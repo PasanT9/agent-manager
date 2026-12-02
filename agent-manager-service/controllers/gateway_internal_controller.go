@@ -51,7 +51,6 @@ type GatewayInternalController interface {
 	GetApplications(w http.ResponseWriter, r *http.Request)
 	PushGatewayManifest(w http.ResponseWriter, r *http.Request)
 	GetBudgets(w http.ResponseWriter, r *http.Request)
-	SyncGatewayResources(w http.ResponseWriter, r *http.Request)
 	PushPricing(w http.ResponseWriter, r *http.Request)
 }
 
@@ -61,7 +60,6 @@ type gatewayInternalController struct {
 	apiKeyRepo             repositories.APIKeyRepository
 	aiApplicationRepo      repositories.AIApplicationRepository
 	budgetGateways         services.BudgetGatewayService
-	resourceSync           services.GatewayResourceSyncService
 	pricing                services.PricingService
 }
 
@@ -72,7 +70,6 @@ func NewGatewayInternalController(
 	apiKeyRepo repositories.APIKeyRepository,
 	aiApplicationRepo repositories.AIApplicationRepository,
 	budgetGateways services.BudgetGatewayService,
-	resourceSync services.GatewayResourceSyncService,
 	pricing services.PricingService,
 ) GatewayInternalController {
 	return &gatewayInternalController{
@@ -81,7 +78,6 @@ func NewGatewayInternalController(
 		apiKeyRepo:             apiKeyRepo,
 		aiApplicationRepo:      aiApplicationRepo,
 		budgetGateways:         budgetGateways,
-		resourceSync:           resourceSync,
 		pricing:                pricing,
 	}
 }
@@ -594,9 +590,6 @@ func (c *gatewayInternalController) PushGatewayManifest(w http.ResponseWriter, r
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// maxGatewayResourcesBytes bounds a pushed list of resources, which is the gateway's complete list on connect.
-const maxGatewayResourcesBytes = 8 << 20
-
 // GetBudgets handles GET /api/internal/v1/budgets: the control-plane budgets the authenticated
 // gateway enforces, in the form budget events carry. A gateway reads them when it connects, keeps
 // the copies with the newer updatedAt and drops the control-plane budgets not listed. A gateway
@@ -621,61 +614,6 @@ func (c *gatewayInternalController) getBudgets(w http.ResponseWriter, r *http.Re
 		return
 	}
 	utils.WriteSuccessResponse(w, http.StatusOK, budgets)
-}
-
-// SyncGatewayResources handles POST /api/internal/v1/gateways/{gatewayId}/resources. A gateway pushes
-// the budgets it created through its own API the way it pushes its artifacts: each one after a
-// create or update, a deletion when one is deleted, and its complete list on connect.
-func (c *gatewayInternalController) SyncGatewayResources(w http.ResponseWriter, r *http.Request) {
-	identity, ok := c.authenticateGatewayPush(w, r, "sync-resources")
-	if !ok {
-		return
-	}
-	c.syncGatewayResources(w, r, identity)
-}
-
-func (c *gatewayInternalController) syncGatewayResources(w http.ResponseWriter, r *http.Request, identity gatewayIdentity) {
-	log := logger.GetLogger(r.Context())
-	var req models.GatewayResourcesRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxGatewayResourcesBytes)).Decode(&req); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			http.Error(w, "Gateway resources are too large", http.StatusRequestEntityTooLarge)
-		} else {
-			http.Error(w, "Invalid gateway resources", http.StatusBadRequest)
-		}
-		log.Warn("Refused gateway resource sync", "gatewayId", identity.ID)
-		return
-	}
-
-	// Recorded after the fact, as the manifest push is: the gateway retries, so refusing the push
-	// when the trail is unavailable would gain nothing.
-	resp, err := c.resourceSync.Sync(r.Context(), identity.ID, identity.OUID, req)
-	failedCount := 0
-	if resp != nil {
-		failedCount = resp.Failed
-	}
-	audit.Record(
-		r.Context(), audit.ActionGatewaySyncResources,
-		audit.Org(identity.OUID),
-		audit.Resource(audit.ResourceGateway, identity.ID),
-		audit.SurfaceOpt(audit.SurfaceInternal),
-		audit.Actor(audit.ActorGateway, identity.ID, ""),
-		audit.AuthMethod("api-key"),
-		audit.Detail("resourceCount", len(req.Resources)+len(req.Deleted)),
-		audit.Detail("failedCount", failedCount),
-		audit.Result(err),
-	)
-	if err != nil {
-		if errors.Is(err, utils.ErrGatewayNotFound) {
-			http.Error(w, "Gateway not found", http.StatusNotFound)
-			return
-		}
-		log.Error("Failed to sync gateway resources", "gatewayId", identity.ID, "error", err)
-		http.Error(w, "Failed to sync gateway resources", http.StatusInternalServerError)
-		return
-	}
-	utils.WriteSuccessResponse(w, http.StatusOK, resp)
 }
 
 // PushPricing handles POST /api/internal/v1/gateways/{gatewayId}/pricing. A gateway sends its model

@@ -159,7 +159,6 @@ var serviceProviderSet = wire.NewSet(
 	ProvideBudgetOrgHandleLookup,
 	services.NewBudgetGatewayService,
 	wire.Bind(new(services.BudgetGatewayNotifier), new(services.BudgetGatewayService)),
-	services.NewGatewayResourceSyncService,
 	services.NewPricingService,
 	services.NewCostService,
 	services.NewConfiguredBudgetUsageService,

@@ -388,12 +388,11 @@ var actionOverrides = map[string]Action{
 	// authenticates with an api-key header checked inside each handler — so
 	// each needs an explicit action.
 	"POST /gateways/{gatewayId}/manifest": "gateway:push-manifest",
-	// The budgets a gateway created through its own API, and its model price file.
-	"POST /gateways/{gatewayId}/resources": "gateway:sync-resources",
-	"POST /gateways/{gatewayId}/pricing":   "gateway:push-pricing",
-	"GET /llm-providers/api-keys":          "api-key:sync",
-	"GET /llm-proxies/api-keys":            "api-key:sync",
-	"GET /apis/api-keys":                   "api-key:sync",
+	// A gateway's model price file.
+	"POST /gateways/{gatewayId}/pricing": "gateway:push-pricing",
+	"GET /llm-providers/api-keys":        "api-key:sync",
+	"GET /llm-proxies/api-keys":          "api-key:sync",
+	"GET /apis/api-keys":                 "api-key:sync",
 	// The gateway's startup sync. Reads expressed as POST because the ids go in
 	// the body; the batch carries the same resolved secrets as the per-artifact
 	// pulls.

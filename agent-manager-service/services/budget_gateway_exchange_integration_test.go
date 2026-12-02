@@ -233,47 +233,6 @@ func TestGatewayExchange_TwoOrganizationsStayIsolated(t *testing.T) {
 		assert.Len(t, rows, 1)
 	})
 
-	t.Run("a gateway's pushed budgets are kept apart too", func(t *testing.T) {
-		budgetRepo := repositories.NewBudgetRepository(gdb)
-		sync := NewGatewayResourceSyncService(repositories.NewGatewayRepo(gdb), budgetRepo,
-			func(_ context.Context, ouID string) (string, error) { return "handle-of-" + ouID, nil })
-		push := func(org exchangeOrg, req models.GatewayResourcesRequest) *models.GatewayResourcesResponse {
-			resp, err := sync.Sync(ctx, org.gatewayID.String(), org.ouID, req)
-			require.NoError(t, err)
-			return resp
-		}
-		weekly := models.GatewayResourcesRequest{Resources: []models.GatewayResourceItem{item("dp-1", budgetDoc("shop-weekly", ""))}}
-
-		// The name is free in each organization, and taken only by the control-plane budget of the same one.
-		assert.Equal(t, 1, push(wso2, weekly).Success)
-		assert.Equal(t, 1, push(acme, weekly).Success)
-		clash := push(wso2, models.GatewayResourcesRequest{Resources: []models.GatewayResourceItem{item("dp-2", budgetDoc("support-llm-monthly", ""))}})
-		assert.Equal(t, models.GatewayResourceErrBudgetAlreadyExists, clash.Resources["dp-2"].Error)
-
-		// A complete push removes nothing: which gateway made a budget is not kept.
-		push(wso2, models.GatewayResourcesRequest{Complete: true})
-		names := func(org exchangeOrg) []string {
-			all, err := budgetRepo.List(ctx, org.ouID)
-			require.NoError(t, err)
-			out := make([]string, 0, len(all))
-			for _, b := range all {
-				out = append(out, b.Name)
-			}
-			return out
-		}
-		assert.Equal(t, []string{"shop-weekly", "support-llm-monthly"}, names(wso2))
-		assert.Equal(t, []string{"shop-weekly", "support-llm-monthly"}, names(acme))
-
-		// A deletion the gateway reports removes only its own organization's budget of that name.
-		push(wso2, models.GatewayResourcesRequest{Deleted: []models.GatewayResourceItem{item("dp-3", budgetDoc("shop-weekly", ""))}})
-		assert.Equal(t, []string{"support-llm-monthly"}, names(wso2))
-		assert.Equal(t, []string{"shop-weekly", "support-llm-monthly"}, names(acme))
-
-		// A gateway cannot push for another organization's gateway or under another's credential.
-		_, err := sync.Sync(ctx, acme.gatewayID.String(), wso2.ouID, weekly)
-		assert.ErrorIs(t, err, utils.ErrGatewayNotFound)
-	})
-
 	t.Run("each organization has its own price catalog", func(t *testing.T) {
 		pricing := NewPricingService(repositories.NewModelPriceRepository(gdb))
 		prices := repositories.NewModelPriceRepository(gdb)

@@ -25,9 +25,6 @@ import (
 //			DeleteFunc: func(ctx context.Context, ouID string, name string) error {
 //				panic("mock out the Delete method")
 //			},
-//			DeleteGatewayBudgetsFunc: func(ctx context.Context, ouID string, names []string) error {
-//				panic("mock out the DeleteGatewayBudgets method")
-//			},
 //			GetFunc: func(ctx context.Context, ouID string, name string) (*models.Budget, error) {
 //				panic("mock out the Get method")
 //			},
@@ -36,9 +33,6 @@ import (
 //			},
 //			ListForGatewayFunc: func(ctx context.Context, ouID string) ([]models.Budget, error) {
 //				panic("mock out the ListForGateway method")
-//			},
-//			SaveForGatewayFunc: func(ctx context.Context, budget *models.Budget) (bool, error) {
-//				panic("mock out the SaveForGateway method")
 //			},
 //			TakenNamesFunc: func(ctx context.Context, ouID string, names []string) ([]string, error) {
 //				panic("mock out the TakenNames method")
@@ -62,9 +56,6 @@ type BudgetRepositoryMock struct {
 	// DeleteFunc mocks the Delete method.
 	DeleteFunc func(ctx context.Context, ouID string, name string) error
 
-	// DeleteGatewayBudgetsFunc mocks the DeleteGatewayBudgets method.
-	DeleteGatewayBudgetsFunc func(ctx context.Context, ouID string, names []string) error
-
 	// GetFunc mocks the Get method.
 	GetFunc func(ctx context.Context, ouID string, name string) (*models.Budget, error)
 
@@ -73,9 +64,6 @@ type BudgetRepositoryMock struct {
 
 	// ListForGatewayFunc mocks the ListForGateway method.
 	ListForGatewayFunc func(ctx context.Context, ouID string) ([]models.Budget, error)
-
-	// SaveForGatewayFunc mocks the SaveForGateway method.
-	SaveForGatewayFunc func(ctx context.Context, budget *models.Budget) (bool, error)
 
 	// TakenNamesFunc mocks the TakenNames method.
 	TakenNamesFunc func(ctx context.Context, ouID string, names []string) ([]string, error)
@@ -110,15 +98,6 @@ type BudgetRepositoryMock struct {
 			// Name is the name argument value.
 			Name string
 		}
-		// DeleteGatewayBudgets holds details about calls to the DeleteGatewayBudgets method.
-		DeleteGatewayBudgets []struct {
-			// Ctx is the ctx argument value.
-			Ctx context.Context
-			// OuID is the ouID argument value.
-			OuID string
-			// Names is the names argument value.
-			Names []string
-		}
 		// Get holds details about calls to the Get method.
 		Get []struct {
 			// Ctx is the ctx argument value.
@@ -142,13 +121,6 @@ type BudgetRepositoryMock struct {
 			// OuID is the ouID argument value.
 			OuID string
 		}
-		// SaveForGateway holds details about calls to the SaveForGateway method.
-		SaveForGateway []struct {
-			// Ctx is the ctx argument value.
-			Ctx context.Context
-			// Budget is the budget argument value.
-			Budget *models.Budget
-		}
 		// TakenNames holds details about calls to the TakenNames method.
 		TakenNames []struct {
 			// Ctx is the ctx argument value.
@@ -169,11 +141,9 @@ type BudgetRepositoryMock struct {
 	lockCreateForControlPlane     sync.RWMutex
 	lockCreateManyForControlPlane sync.RWMutex
 	lockDelete                    sync.RWMutex
-	lockDeleteGatewayBudgets      sync.RWMutex
 	lockGet                       sync.RWMutex
 	lockList                      sync.RWMutex
 	lockListForGateway            sync.RWMutex
-	lockSaveForGateway            sync.RWMutex
 	lockTakenNames                sync.RWMutex
 	lockUpdate                    sync.RWMutex
 }
@@ -294,46 +264,6 @@ func (mock *BudgetRepositoryMock) DeleteCalls() []struct {
 	return calls
 }
 
-// DeleteGatewayBudgets calls DeleteGatewayBudgetsFunc.
-func (mock *BudgetRepositoryMock) DeleteGatewayBudgets(ctx context.Context, ouID string, names []string) error {
-	if mock.DeleteGatewayBudgetsFunc == nil {
-		panic("BudgetRepositoryMock.DeleteGatewayBudgetsFunc: method is nil but BudgetRepository.DeleteGatewayBudgets was just called")
-	}
-	callInfo := struct {
-		Ctx   context.Context
-		OuID  string
-		Names []string
-	}{
-		Ctx:   ctx,
-		OuID:  ouID,
-		Names: names,
-	}
-	mock.lockDeleteGatewayBudgets.Lock()
-	mock.calls.DeleteGatewayBudgets = append(mock.calls.DeleteGatewayBudgets, callInfo)
-	mock.lockDeleteGatewayBudgets.Unlock()
-	return mock.DeleteGatewayBudgetsFunc(ctx, ouID, names)
-}
-
-// DeleteGatewayBudgetsCalls gets all the calls that were made to DeleteGatewayBudgets.
-// Check the length with:
-//
-//	len(mockedBudgetRepository.DeleteGatewayBudgetsCalls())
-func (mock *BudgetRepositoryMock) DeleteGatewayBudgetsCalls() []struct {
-	Ctx   context.Context
-	OuID  string
-	Names []string
-} {
-	var calls []struct {
-		Ctx   context.Context
-		OuID  string
-		Names []string
-	}
-	mock.lockDeleteGatewayBudgets.RLock()
-	calls = mock.calls.DeleteGatewayBudgets
-	mock.lockDeleteGatewayBudgets.RUnlock()
-	return calls
-}
-
 // Get calls GetFunc.
 func (mock *BudgetRepositoryMock) Get(ctx context.Context, ouID string, name string) (*models.Budget, error) {
 	if mock.GetFunc == nil {
@@ -443,42 +373,6 @@ func (mock *BudgetRepositoryMock) ListForGatewayCalls() []struct {
 	mock.lockListForGateway.RLock()
 	calls = mock.calls.ListForGateway
 	mock.lockListForGateway.RUnlock()
-	return calls
-}
-
-// SaveForGateway calls SaveForGatewayFunc.
-func (mock *BudgetRepositoryMock) SaveForGateway(ctx context.Context, budget *models.Budget) (bool, error) {
-	if mock.SaveForGatewayFunc == nil {
-		panic("BudgetRepositoryMock.SaveForGatewayFunc: method is nil but BudgetRepository.SaveForGateway was just called")
-	}
-	callInfo := struct {
-		Ctx    context.Context
-		Budget *models.Budget
-	}{
-		Ctx:    ctx,
-		Budget: budget,
-	}
-	mock.lockSaveForGateway.Lock()
-	mock.calls.SaveForGateway = append(mock.calls.SaveForGateway, callInfo)
-	mock.lockSaveForGateway.Unlock()
-	return mock.SaveForGatewayFunc(ctx, budget)
-}
-
-// SaveForGatewayCalls gets all the calls that were made to SaveForGateway.
-// Check the length with:
-//
-//	len(mockedBudgetRepository.SaveForGatewayCalls())
-func (mock *BudgetRepositoryMock) SaveForGatewayCalls() []struct {
-	Ctx    context.Context
-	Budget *models.Budget
-} {
-	var calls []struct {
-		Ctx    context.Context
-		Budget *models.Budget
-	}
-	mock.lockSaveForGateway.RLock()
-	calls = mock.calls.SaveForGateway
-	mock.lockSaveForGateway.RUnlock()
 	return calls
 }
 

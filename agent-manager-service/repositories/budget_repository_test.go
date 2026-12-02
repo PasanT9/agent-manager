@@ -59,9 +59,10 @@ func controlPlaneBudget(ouID, name string) *models.Budget {
 	}
 }
 
-func gatewayBudget(ouID, name string) *models.Budget {
+// plainBudget has only what a budget must have: no description, warnings, split, filters or labels.
+func plainBudget(ouID, name string) *models.Budget {
 	return &models.Budget{
-		OUID: ouID, Name: name, Origin: models.BudgetOriginGateway,
+		OUID: ouID, Name: name, Origin: models.BudgetOriginControlPlane,
 		Configuration: models.BudgetConfig{
 			DisplayName: name, Status: models.BudgetStatusActive,
 			Limit:   models.BudgetLimit{Amount: "10.00", Period: models.BudgetPeriodDay, Action: models.BudgetActionAllow},
@@ -140,10 +141,7 @@ func TestBudgetRepository_OptionalFieldsRoundTrip(t *testing.T) {
 	repo := NewBudgetRepository(gdb)
 	ouID := budgetTestOrg(t)
 
-	plain := gatewayBudget(ouID, "plain")
-	stored, err := repo.SaveForGateway(ctx, plain)
-	require.NoError(t, err)
-	require.True(t, stored)
+	require.NoError(t, repo.CreateForControlPlane(ctx, plainBudget(ouID, "plain")))
 	var nulls int64
 	require.NoError(t, gdb.Raw(`SELECT COUNT(*) FROM budgets WHERE ou_id = ? AND name = 'plain' AND description IS NULL
 		AND limit_block_at IS NULL AND split_by_type IS NULL AND thresholds IS NULL AND channels IS NULL`, ouID).Scan(&nulls).Error)
@@ -220,18 +218,15 @@ func TestBudgetRepository_CreateManyIsAllOrNothing(t *testing.T) {
 	assert.True(t, got.UpdatedAt.After(got.CreatedAt) || got.UpdatedAt.Equal(got.CreatedAt))
 }
 
-// Usage rows follow their budget when it is deleted. Which gateway made a budget is not kept, so
-// removing a gateway leaves its budgets.
+// Usage rows follow their budget when it is deleted.
 func TestBudgetRepository_UsageFollowsItsBudget(t *testing.T) {
 	ctx := context.Background()
 	gdb := db.GetDB()
 	repo := NewBudgetRepository(gdb)
 	ouID := budgetTestOrg(t)
 
-	b := gatewayBudget(ouID, "edge-daily")
-	stored, err := repo.SaveForGateway(ctx, b)
-	require.NoError(t, err)
-	require.True(t, stored)
+	b := plainBudget(ouID, "edge-daily")
+	require.NoError(t, repo.CreateForControlPlane(ctx, b))
 	require.NoError(t, gdb.Create(&models.BudgetUsage{
 		BudgetID: b.ID, BudgetUsageID: uuid.New(), OUID: ouID, Usage: map[string]string{},
 		PeriodStart: utcDay(2026, 11, 29), Spent: "1.25", UpdatedAt: b.UpdatedAt,
@@ -241,76 +236,4 @@ func TestBudgetRepository_UsageFollowsItsBudget(t *testing.T) {
 	var usages int64
 	require.NoError(t, gdb.Model(&models.BudgetUsage{}).Where("budget_id = ?", b.ID).Count(&usages).Error)
 	assert.Zero(t, usages, "usage rows must follow their budget")
-}
-
-// Any gateway may replace a gateway-made budget, and the replacement keeps what the control plane
-// owns; a name held by a control-plane budget refuses the push.
-func TestBudgetRepository_SaveForGateway(t *testing.T) {
-	ctx := context.Background()
-	repo := NewBudgetRepository(db.GetDB())
-	ouID := budgetTestOrg(t)
-
-	pushed := gatewayBudget(ouID, "edge-daily")
-	stored, err := repo.SaveForGateway(ctx, pushed)
-	require.NoError(t, err)
-	require.True(t, stored)
-	first, err := repo.Get(ctx, ouID, "edge-daily")
-	require.NoError(t, err)
-	assert.Equal(t, pushed.ID, first.ID)
-
-	// The control plane adds what gateways never get.
-	desc := "Daily cap for the edge gateway"
-	first.Configuration.DisplayName, first.Configuration.Description = "Edge daily", &desc
-	first.Configuration.Warnings = &models.BudgetWarnings{Thresholds: []int32{90}, Channels: []string{"finops-mail"}}
-	require.NoError(t, repo.Update(ctx, first))
-
-	// A gateway pushes a new limit; it need not be the one that made the budget.
-	repush := gatewayBudget(ouID, "edge-daily")
-	repush.Configuration.Limit.Amount = "25.00"
-	stored, err = repo.SaveForGateway(ctx, repush)
-	require.NoError(t, err)
-	assert.True(t, stored)
-	got, err := repo.Get(ctx, ouID, "edge-daily")
-	require.NoError(t, err)
-	assert.Equal(t, first.ID, got.ID, "a re-push keeps the budget's id")
-	assert.Equal(t, "25.00", got.Configuration.Limit.Amount)
-	assert.Equal(t, "Edge daily", got.Configuration.DisplayName)
-	assert.Equal(t, &desc, got.Configuration.Description)
-	assert.Equal(t, []int32{90}, got.Configuration.Warnings.Thresholds)
-
-	require.NoError(t, repo.CreateForControlPlane(ctx, controlPlaneBudget(ouID, "central")))
-	stored, err = repo.SaveForGateway(ctx, gatewayBudget(ouID, "central"))
-	require.NoError(t, err)
-	assert.False(t, stored, "a control-plane budget holds the name")
-
-	cp, err := repo.ListForGateway(ctx, ouID)
-	require.NoError(t, err)
-	require.Len(t, cp, 1)
-	assert.Equal(t, "central", cp[0].Name)
-}
-
-// A deletion removes the gateway-made budgets of those names, and never a control-plane one.
-func TestBudgetRepository_DeleteGatewayBudgets(t *testing.T) {
-	ctx := context.Background()
-	repo := NewBudgetRepository(db.GetDB())
-	ouID, other := budgetTestOrg(t), budgetTestOrg(t)
-	for _, b := range []*models.Budget{gatewayBudget(ouID, "a"), gatewayBudget(ouID, "b"), gatewayBudget(other, "a")} {
-		_, err := repo.SaveForGateway(ctx, b)
-		require.NoError(t, err)
-	}
-	require.NoError(t, repo.CreateForControlPlane(ctx, controlPlaneBudget(ouID, "central")))
-	names := func(org string) []string {
-		all, err := repo.List(ctx, org)
-		require.NoError(t, err)
-		out := []string{}
-		for _, b := range all {
-			out = append(out, b.Name)
-		}
-		return out
-	}
-
-	require.NoError(t, repo.DeleteGatewayBudgets(ctx, ouID, []string{"a", "central", "unknown"}))
-	assert.Equal(t, []string{"b", "central"}, names(ouID), "a control-plane budget is never deleted this way")
-	assert.Equal(t, []string{"a"}, names(other), "another organization's budget of the same name stays")
-	require.NoError(t, repo.DeleteGatewayBudgets(ctx, ouID, nil))
 }

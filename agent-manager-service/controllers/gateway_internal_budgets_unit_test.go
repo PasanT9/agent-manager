@@ -42,8 +42,7 @@ import (
 
 var budgetGatewayIdentity = gatewayIdentity{ID: "0192f4c1-7777-7000-8000-000000000001", OUID: "ou-wso2"}
 
-// stubBudgetGateways, stubResourceSync and stubPricing stand in for the services a gateway's
-// requests reach.
+// stubBudgetGateways and stubPricing stand in for the services a gateway's requests reach.
 type stubBudgetGateways struct {
 	services.BudgetGatewayService
 	list func(ouID, gatewayID string) ([]models.BudgetGatewayPayload, error)
@@ -51,12 +50,6 @@ type stubBudgetGateways struct {
 
 func (s stubBudgetGateways) ForGateway(_ context.Context, ouID, gatewayID string) ([]models.BudgetGatewayPayload, error) {
 	return s.list(ouID, gatewayID)
-}
-
-type stubResourceSync func(ouID, gatewayID string, req models.GatewayResourcesRequest) (*models.GatewayResourcesResponse, error)
-
-func (s stubResourceSync) Sync(_ context.Context, gatewayID, ouID string, req models.GatewayResourcesRequest) (*models.GatewayResourcesResponse, error) {
-	return s(ouID, gatewayID, req)
 }
 
 type stubPricing func(ouID string, body []byte) (services.PricingSaved, error)
@@ -114,105 +107,6 @@ func TestGetBudgetsErrors(t *testing.T) {
 
 			assert.Equal(t, tt.want, w.Code)
 			assert.NotContains(t, w.Body.String(), "password")
-		})
-	}
-}
-
-func TestSyncGatewayResources(t *testing.T) {
-	var got models.GatewayResourcesRequest
-	var gotOU, gotGateway string
-	ctrl := &gatewayInternalController{resourceSync: stubResourceSync(func(ouID, gatewayID string, req models.GatewayResourcesRequest) (*models.GatewayResourcesResponse, error) {
-		gotOU, gotGateway, got = ouID, gatewayID, req
-		return &models.GatewayResourcesResponse{
-			Total: 2, Success: 1, Failed: 1,
-			Resources: map[string]models.GatewayResourceResult{
-				"dp-1": {ID: "0192f4c1-8888-7000-8000-000000000001", Status: models.GatewayResourceStatusSynced},
-				"dp-2": {Status: models.GatewayResourceStatusFailed, Error: models.GatewayResourceErrBudgetAlreadyExists},
-			},
-		}, nil
-	})}
-	body := `{"complete": true, "resources": [
-		{"dpid": "dp-1", "configuration": {"kind": "Budget", "metadata": {"name": "shop-weekly"}}, "createdAt": "2026-06-03T10:00:00Z", "updatedAt": "2026-06-03T10:00:00Z"},
-		{"dpid": "dp-2", "configuration": {"kind": "Budget", "metadata": {"name": "finance-monthly"}}}], "deleted": []}`
-	req, recorder := auditedRequest(http.MethodPost, "/gateways/"+budgetGatewayIdentity.ID+"/resources", body)
-
-	w := httptest.NewRecorder()
-	ctrl.syncGatewayResources(w, req, budgetGatewayIdentity)
-
-	require.Equal(t, http.StatusOK, w.Code)
-	assert.JSONEq(t, `{"total": 2, "success": 1, "failed": 1, "resources": {
-		"dp-1": {"id": "0192f4c1-8888-7000-8000-000000000001", "status": "synced"},
-		"dp-2": {"status": "failed", "error": "BUDGET_ALREADY_EXISTS"}}}`, w.Body.String())
-	assert.Equal(t, "ou-wso2", gotOU)
-	assert.Equal(t, budgetGatewayIdentity.ID, gotGateway)
-	assert.True(t, got.Complete)
-	require.Len(t, got.Resources, 2)
-	assert.JSONEq(t, `{"kind": "Budget", "metadata": {"name": "shop-weekly"}}`, string(got.Resources[0].Configuration))
-
-	require.Len(t, recorder.events, 1)
-	e := recorder.events[0]
-	assert.Equal(t, audit.ActionGatewaySyncResources, e.Action)
-	assert.Equal(t, audit.SurfaceInternal, e.Surface)
-	assert.Equal(t, audit.ActorGateway, e.ActorType)
-	assert.Equal(t, budgetGatewayIdentity.ID, e.ActorID)
-	assert.Equal(t, "ou-wso2", e.OUID)
-	assert.Equal(t, audit.OutcomeSuccess, e.Outcome)
-	assert.EqualValues(t, 2, e.Details["resourceCount"])
-	assert.EqualValues(t, 1, e.Details["failedCount"])
-	assert.Len(t, e.Details, 2, "counts only: no resource body, budget name or gateway key")
-}
-
-func TestSyncGatewayResourcesRefusals(t *testing.T) {
-	called := false
-	ctrl := &gatewayInternalController{resourceSync: stubResourceSync(func(string, string, models.GatewayResourcesRequest) (*models.GatewayResourcesResponse, error) {
-		called = true
-		return nil, nil //nolint:nilnil // never reached
-	})}
-	tooLarge := `{"resources": [{"dpid": "dp-1", "configuration": "` + strings.Repeat("a", maxGatewayResourcesBytes) + `"}]}`
-
-	for name, tt := range map[string]struct {
-		body string
-		want int
-	}{
-		"not JSON":          {"{", http.StatusBadRequest},
-		"over 8 MiB":        {tooLarge, http.StatusRequestEntityTooLarge},
-		"wrong field types": {`{"resources": "many"}`, http.StatusBadRequest},
-	} {
-		t.Run(name, func(t *testing.T) {
-			req, recorder := auditedRequest(http.MethodPost, "/", tt.body)
-			w := httptest.NewRecorder()
-			ctrl.syncGatewayResources(w, req, budgetGatewayIdentity)
-
-			assert.Equal(t, tt.want, w.Code)
-			assert.Empty(t, recorder.events, "nothing was applied, so nothing is recorded as a sync")
-		})
-	}
-	assert.False(t, called)
-}
-
-func TestSyncGatewayResourcesServiceErrors(t *testing.T) {
-	tests := []struct {
-		name string
-		resp *models.GatewayResourcesResponse
-		err  error
-		want int
-	}{
-		{"a gateway of another organization is 404", nil, utils.ErrGatewayNotFound, http.StatusNotFound},
-		{"a storage failure is 500, with what was done counted", &models.GatewayResourcesResponse{Failed: 3}, errors.New("deadlock detected"), http.StatusInternalServerError},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctrl := &gatewayInternalController{resourceSync: stubResourceSync(func(string, string, models.GatewayResourcesRequest) (*models.GatewayResourcesResponse, error) {
-				return tt.resp, tt.err
-			})}
-			req, recorder := auditedRequest(http.MethodPost, "/", `{"resources": []}`)
-			w := httptest.NewRecorder()
-			ctrl.syncGatewayResources(w, req, budgetGatewayIdentity)
-
-			assert.Equal(t, tt.want, w.Code)
-			require.Len(t, recorder.events, 1)
-			assert.Equal(t, audit.OutcomeFailure, recorder.events[0].Outcome)
-			assert.NotContains(t, w.Body.String(), "deadlock")
 		})
 	}
 }
@@ -310,28 +204,19 @@ func gatewayWithKey(t *testing.T) (*gatewayInternalController, string, *models.G
 
 func TestGatewayPushRoutesRefuseAKeyOfAnotherGateway(t *testing.T) {
 	ctrl, key, _ := gatewayWithKey(t)
-	ctrl.resourceSync = stubResourceSync(func(string, string, models.GatewayResourcesRequest) (*models.GatewayResourcesResponse, error) {
-		require.Fail(t, "a push for another gateway must not be applied")
-		return nil, nil //nolint:nilnil // never reached
-	})
 	ctrl.pricing = stubPricing(func(string, []byte) (services.PricingSaved, error) {
 		require.Fail(t, "a push for another gateway must not be applied")
 		return services.PricingSaved{}, nil
 	})
 	otherGateway := uuid.NewString()
+	req, _ := auditedRequest(http.MethodPost, "/gateways/"+otherGateway+"/pricing", "{}")
+	req.SetPathValue("gatewayId", otherGateway)
+	req.Header.Set("api-key", key)
+	w := httptest.NewRecorder()
 
-	for name, handle := range map[string]http.HandlerFunc{"resources": ctrl.SyncGatewayResources, "pricing": ctrl.PushPricing} {
-		t.Run(name, func(t *testing.T) {
-			req, _ := auditedRequest(http.MethodPost, "/gateways/"+otherGateway+"/"+name, "{}")
-			req.SetPathValue("gatewayId", otherGateway)
-			req.Header.Set("api-key", key)
-			w := httptest.NewRecorder()
+	ctrl.PushPricing(w, req)
 
-			handle(w, req)
-
-			assert.Equal(t, http.StatusForbidden, w.Code)
-		})
-	}
+	assert.Equal(t, http.StatusForbidden, w.Code)
 }
 
 func TestGatewayPushRoutesNeedAValidKey(t *testing.T) {

@@ -46,14 +46,6 @@ type BudgetRepository interface {
 	CreateManyForControlPlane(ctx context.Context, creates []*models.Budget, updates []*models.Budget) error
 	// TakenNames returns which of names a budget of the organization holds.
 	TakenNames(ctx context.Context, ouID string, names []string) ([]string, error)
-	// SaveForGateway stores a budget a gateway pushed, matched by name: it updates the earlier
-	// gateway-made budget of that name, whichever gateway made it, keeping its ID and the
-	// fields the control plane owns (display name, description, warnings), or creates it.
-	// budget.ID is set to the stored budget's ID. It reports false, storing nothing, when a
-	// control-plane budget holds the name.
-	SaveForGateway(ctx context.Context, budget *models.Budget) (bool, error)
-	// DeleteGatewayBudgets deletes the organization's gateway-made budgets with the given names.
-	DeleteGatewayBudgets(ctx context.Context, ouID string, names []string) error
 	// Get returns the organization's budget named name, or utils.ErrBudgetNotFound.
 	Get(ctx context.Context, ouID, name string) (*models.Budget, error)
 	// Update replaces a budget's configuration and touches its updated_at. It returns
@@ -139,70 +131,6 @@ func (r *budgetRepository) TakenNames(ctx context.Context, ouID string, names []
 		taken = append(taken, found...)
 	}
 	return taken, nil
-}
-
-func (r *budgetRepository) SaveForGateway(ctx context.Context, budget *models.Budget) (bool, error) {
-	stored := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		stored = false
-		if budget.ID == uuid.Nil {
-			id, err := uuid.NewV7()
-			if err != nil {
-				return fmt.Errorf("failed to generate a budget id: %w", err)
-			}
-			budget.ID = id
-		}
-		now := time.Now().UTC().Truncate(time.Microsecond)
-		budget.CreatedAt, budget.UpdatedAt = now, now
-		row := newBudgetRow(budget)
-		inserted, err := insertIfAbsent(tx, &row)
-		if err != nil {
-			return fmt.Errorf("failed to create budget %q: %w", budget.Name, err)
-		}
-		if inserted {
-			stored = true
-			return nil
-		}
-
-		// The name is taken: update it if a gateway made it, whichever gateway. A control-plane
-		// budget holding the name refuses it.
-		var existing budgetRow
-		err = tx.Where("ou_id = ? AND name = ?", budget.OUID, budget.Name).Take(&existing).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("failed to read budget %q: %w", budget.Name, err)
-		}
-		if existing.Origin != models.BudgetOriginGateway {
-			return nil
-		}
-		// The gateway owns what it enforces; the control plane owns what gateways never get, so
-		// its display name, description and warnings are kept.
-		kept := existing.budget()
-		budget.Configuration.DisplayName = kept.Configuration.DisplayName
-		budget.Configuration.Description = kept.Configuration.Description
-		budget.Configuration.Warnings = kept.Configuration.Warnings
-		budget.ID, budget.CreatedAt = kept.ID, kept.CreatedAt
-		if err := updateBudget(tx, budget); err != nil {
-			return err
-		}
-		stored = true
-		return nil
-	})
-	return stored, err
-}
-
-func (r *budgetRepository) DeleteGatewayBudgets(ctx context.Context, ouID string, names []string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for chunk := range slices.Chunk(names, maxInList) {
-			if err := tx.Where("ou_id = ? AND origin = ? AND name IN ?",
-				ouID, models.BudgetOriginGateway, chunk).Delete(&budgetRow{}).Error; err != nil {
-				return fmt.Errorf("failed to delete gateway budgets: %w", err)
-			}
-		}
-		return nil
-	})
 }
 
 func (r *budgetRepository) Get(ctx context.Context, ouID, name string) (*models.Budget, error) {
