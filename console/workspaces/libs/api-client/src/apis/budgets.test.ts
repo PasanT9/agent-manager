@@ -53,7 +53,7 @@ const ORG = "/api/v1/orgs/acme%20corp";
 const org = { orgName: "acme corp" };
 const budget = { orgName: "acme corp", budgetName: "org-daily" };
 const kind = {
-  apiVersion: "gateway.api-platform.choreolabs.com/v1",
+  apiVersion: "ai-control-plane.choreolabs.com/v1",
   kind: "Budget",
   metadata: { name: "org-daily" },
 } as never;

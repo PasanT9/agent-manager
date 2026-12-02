@@ -324,13 +324,13 @@ func (e BatchTimeSeriesResponseGranularity) Valid() bool {
 
 // Defines values for BudgetApiVersion.
 const (
-	GatewayApiPlatformChoreolabsComv1 BudgetApiVersion = "gateway.api-platform.choreolabs.com/v1"
+	AiControlPlaneChoreolabsComv1 BudgetApiVersion = "ai-control-plane.choreolabs.com/v1"
 )
 
 // Valid indicates whether the value is a known member of the BudgetApiVersion enum.
 func (e BudgetApiVersion) Valid() bool {
 	switch e {
-	case GatewayApiPlatformChoreolabsComv1:
+	case AiControlPlaneChoreolabsComv1:
 		return true
 	default:
 		return false

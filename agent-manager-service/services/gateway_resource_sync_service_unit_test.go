@@ -88,7 +88,7 @@ func newResourceSyncFixture(t *testing.T) *resourceSyncFixture {
 }
 
 func budgetDoc(name string, extra string) json.RawMessage {
-	return json.RawMessage(fmt.Sprintf(`{"apiVersion": "gateway.api-platform.choreolabs.com/v1", "kind": "Budget",
+	return json.RawMessage(fmt.Sprintf(`{"apiVersion": "ai-control-plane.choreolabs.com/v1", "kind": "Budget",
 		"metadata": {"name": %q%s},
 		"spec": {"limit": {"amount": "250", "period": "week", "action": "allow"}, "filters": [{"type": "project", "id": "online-shop"}]}}`, name, extra))
 }

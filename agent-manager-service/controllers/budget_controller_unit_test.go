@@ -68,7 +68,7 @@ func (s *stubBudgets) Delete(ctx context.Context, ouID, name string) error {
 }
 
 const budgetJSON = `{
-  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
+  "apiVersion": "ai-control-plane.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {"name": "api-platform-openai", "labels": ["finance"],
                "annotations": {"gateway.api-platform.wso2.com/org-id": "wso2"}},
@@ -77,7 +77,7 @@ const budgetJSON = `{
   "status": {"origin": "gatewayApi", "createdAt": "2026-06-01T00:00:00Z", "updatedAt": "2026-06-01T00:00:00Z"}
 }`
 
-const budgetYAML = `apiVersion: gateway.api-platform.choreolabs.com/v1
+const budgetYAML = `apiVersion: ai-control-plane.choreolabs.com/v1
 kind: Budget
 metadata:
   name: api-platform-openai

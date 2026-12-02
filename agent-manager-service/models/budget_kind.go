@@ -29,7 +29,7 @@ import (
 const BudgetKindName = "Budget"
 
 // BudgetAPIVersion is the Budget kind's apiVersion.
-const BudgetAPIVersion = "gateway.api-platform.choreolabs.com/v1"
+const BudgetAPIVersion = "ai-control-plane.choreolabs.com/v1"
 
 // BudgetOrgAnnotation carries the organization handle in a Budget kind's metadata.
 const BudgetOrgAnnotation = "gateway.api-platform.wso2.com/org-id"

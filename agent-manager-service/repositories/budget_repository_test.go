@@ -97,7 +97,7 @@ func TestBudgetRepository_StoresTheWholeKind(t *testing.T) {
 	require.NoError(t, db.GetDB().Raw(`SELECT configuration::text FROM budgets WHERE ou_id = ? AND name = ?`, ouID, "llm-monthly").
 		Scan(&stored).Error)
 	assert.JSONEq(t, `{
-		"apiVersion": "gateway.api-platform.choreolabs.com/v1", "kind": "Budget",
+		"apiVersion": "ai-control-plane.choreolabs.com/v1", "kind": "Budget",
 		"metadata": {"name": "llm-monthly", "labels": ["finance"]},
 		"spec": {
 			"displayName": "Monthly llm-monthly", "status": "active",
