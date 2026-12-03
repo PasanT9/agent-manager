@@ -162,7 +162,7 @@ var serviceProviderSet = wire.NewSet(
 	services.NewPricingService,
 	services.NewCostService,
 	services.NewConfiguredBudgetUsageService,
-	services.NewCostReportService,
+	services.NewConfiguredCostReportService,
 	services.NewBudgetWarningService,
 	services.NewBudgetUsageChangeHook,
 	// The LLM provider and event destination services only ask which budgets name a resource.

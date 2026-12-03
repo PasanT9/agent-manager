@@ -17,11 +17,11 @@ import (
 //
 //		// make and configure a mocked repositories.CostUsageRepository
 //		mockedCostUsageRepository := &CostUsageRepositoryMock{
-//			AddFunc: func(ctx context.Context, ouID string, rows []models.CostUsage) error {
-//				panic("mock out the Add method")
-//			},
 //			DeleteBeforeFunc: func(ctx context.Context, ouID string, before time.Time) (int64, error) {
 //				panic("mock out the DeleteBefore method")
+//			},
+//			RecordFunc: func(ctx context.Context, ouID string, rows []models.CostUsage) error {
+//				panic("mock out the Record method")
 //			},
 //			SinceFunc: func(ctx context.Context, ouID string, from time.Time) ([]models.CostUsage, error) {
 //				panic("mock out the Since method")
@@ -33,26 +33,17 @@ import (
 //
 //	}
 type CostUsageRepositoryMock struct {
-	// AddFunc mocks the Add method.
-	AddFunc func(ctx context.Context, ouID string, rows []models.CostUsage) error
-
 	// DeleteBeforeFunc mocks the DeleteBefore method.
 	DeleteBeforeFunc func(ctx context.Context, ouID string, before time.Time) (int64, error)
+
+	// RecordFunc mocks the Record method.
+	RecordFunc func(ctx context.Context, ouID string, rows []models.CostUsage) error
 
 	// SinceFunc mocks the Since method.
 	SinceFunc func(ctx context.Context, ouID string, from time.Time) ([]models.CostUsage, error)
 
 	// calls tracks calls to the methods.
 	calls struct {
-		// Add holds details about calls to the Add method.
-		Add []struct {
-			// Ctx is the ctx argument value.
-			Ctx context.Context
-			// OuID is the ouID argument value.
-			OuID string
-			// Rows is the rows argument value.
-			Rows []models.CostUsage
-		}
 		// DeleteBefore holds details about calls to the DeleteBefore method.
 		DeleteBefore []struct {
 			// Ctx is the ctx argument value.
@@ -61,6 +52,15 @@ type CostUsageRepositoryMock struct {
 			OuID string
 			// Before is the before argument value.
 			Before time.Time
+		}
+		// Record holds details about calls to the Record method.
+		Record []struct {
+			// Ctx is the ctx argument value.
+			Ctx context.Context
+			// OuID is the ouID argument value.
+			OuID string
+			// Rows is the rows argument value.
+			Rows []models.CostUsage
 		}
 		// Since holds details about calls to the Since method.
 		Since []struct {
@@ -72,49 +72,9 @@ type CostUsageRepositoryMock struct {
 			From time.Time
 		}
 	}
-	lockAdd          sync.RWMutex
 	lockDeleteBefore sync.RWMutex
+	lockRecord       sync.RWMutex
 	lockSince        sync.RWMutex
-}
-
-// Add calls AddFunc.
-func (mock *CostUsageRepositoryMock) Add(ctx context.Context, ouID string, rows []models.CostUsage) error {
-	if mock.AddFunc == nil {
-		panic("CostUsageRepositoryMock.AddFunc: method is nil but CostUsageRepository.Add was just called")
-	}
-	callInfo := struct {
-		Ctx  context.Context
-		OuID string
-		Rows []models.CostUsage
-	}{
-		Ctx:  ctx,
-		OuID: ouID,
-		Rows: rows,
-	}
-	mock.lockAdd.Lock()
-	mock.calls.Add = append(mock.calls.Add, callInfo)
-	mock.lockAdd.Unlock()
-	return mock.AddFunc(ctx, ouID, rows)
-}
-
-// AddCalls gets all the calls that were made to Add.
-// Check the length with:
-//
-//	len(mockedCostUsageRepository.AddCalls())
-func (mock *CostUsageRepositoryMock) AddCalls() []struct {
-	Ctx  context.Context
-	OuID string
-	Rows []models.CostUsage
-} {
-	var calls []struct {
-		Ctx  context.Context
-		OuID string
-		Rows []models.CostUsage
-	}
-	mock.lockAdd.RLock()
-	calls = mock.calls.Add
-	mock.lockAdd.RUnlock()
-	return calls
 }
 
 // DeleteBefore calls DeleteBeforeFunc.
@@ -154,6 +114,46 @@ func (mock *CostUsageRepositoryMock) DeleteBeforeCalls() []struct {
 	mock.lockDeleteBefore.RLock()
 	calls = mock.calls.DeleteBefore
 	mock.lockDeleteBefore.RUnlock()
+	return calls
+}
+
+// Record calls RecordFunc.
+func (mock *CostUsageRepositoryMock) Record(ctx context.Context, ouID string, rows []models.CostUsage) error {
+	if mock.RecordFunc == nil {
+		panic("CostUsageRepositoryMock.RecordFunc: method is nil but CostUsageRepository.Record was just called")
+	}
+	callInfo := struct {
+		Ctx  context.Context
+		OuID string
+		Rows []models.CostUsage
+	}{
+		Ctx:  ctx,
+		OuID: ouID,
+		Rows: rows,
+	}
+	mock.lockRecord.Lock()
+	mock.calls.Record = append(mock.calls.Record, callInfo)
+	mock.lockRecord.Unlock()
+	return mock.RecordFunc(ctx, ouID, rows)
+}
+
+// RecordCalls gets all the calls that were made to Record.
+// Check the length with:
+//
+//	len(mockedCostUsageRepository.RecordCalls())
+func (mock *CostUsageRepositoryMock) RecordCalls() []struct {
+	Ctx  context.Context
+	OuID string
+	Rows []models.CostUsage
+} {
+	var calls []struct {
+		Ctx  context.Context
+		OuID string
+		Rows []models.CostUsage
+	}
+	mock.lockRecord.RLock()
+	calls = mock.calls.Record
+	mock.lockRecord.RUnlock()
 	return calls
 }
 

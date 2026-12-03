@@ -18,11 +18,11 @@ package dbmigrations
 
 import "gorm.io/gorm"
 
-// Cost usages hold what LLM traffic cost per organization, month and combination of dimensions,
-// as the sum of the cost increments gateways report.
-// The dimensions (project, agent, apiKey,
-// user, llmProvider, model) are one JSON object, a key absent when unknown, so a new dimension
-// needs no migration.
+// Cost usages hold what LLM traffic cost per organization, month, combination of dimensions and
+// source (a gateway's counter store), as the highest running total each source reported. A
+// combination's cost is the sum over its sources. The dimensions (project, agent, apiKey, user,
+// llmProvider, model) are one JSON object, a key absent when unknown, so a new dimension needs no
+// migration.
 var migration062 = migration{
 	ID: 62,
 	Migrate: func(db *gorm.DB) error {
@@ -30,12 +30,13 @@ var migration062 = migration{
  ou_id TEXT NOT NULL,
  month TIMESTAMPTZ NOT NULL,
  cost_key UUID NOT NULL,
+ source VARCHAR(64) NOT NULL,
  dimensions JSONB NOT NULL,
  cost VARCHAR(32) NOT NULL,
  missing_price_requests BIGINT NOT NULL,
  usage_unavailable_requests BIGINT NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
- PRIMARY KEY (ou_id, month, cost_key));
+ PRIMARY KEY (ou_id, month, cost_key, source));
  CREATE INDEX IF NOT EXISTS idx_cost_usages_month ON cost_usages(month);
  `).Error
 	},

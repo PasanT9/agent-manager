@@ -203,7 +203,7 @@ func InitializeAppParamsWithEnvThunderEndpoints(cfg *config.Config, db *gorm.DB,
 	budgetUsageChangeHook := services.NewBudgetUsageChangeHook(budgetWarningService)
 	budgetUsageService := services.NewConfiguredBudgetUsageService(budgetRepository, budgetUsageRepository, gatewayRepository, budgetUsageChangeHook, cfg)
 	costUsageRepository := repositories.NewCostUsageRepository(db)
-	costReportService := services.NewCostReportService(costUsageRepository, gatewayRepository)
+	costReportService := services.NewConfiguredCostReportService(costUsageRepository, gatewayRepository, cfg)
 	deploymentAckHandler := ProvideDeploymentAckHandler(deploymentRepository, core, budgetUsageService, costReportService)
 	webSocketController := ProvideWebSocketController(manager, eventHub, platformGatewayService, deploymentAckHandler, configConfig)
 	gatewayInternalAPIService := services.NewGatewayInternalAPIService(llmProviderRepository, llmProxyRepository, deploymentRepository, artifactRepository, gatewayRepository, infraResourceManager, v, core)
@@ -308,6 +308,7 @@ func InitializeAppParamsWithEnvThunderEndpoints(cfg *config.Config, db *gorm.DB,
 		ShadowAgentScanner:               shadowAgentScanner,
 		DeploymentTimeoutSweeper:         deploymentTimeoutSweeper,
 		BudgetUsage:                      budgetUsageService,
+		CostReports:                      costReportService,
 		BudgetWarnings:                   budgetWarningService,
 		ReconcileWorker:                  worker,
 		LLMTemplateStore:                 llmTemplateStore,
@@ -488,7 +489,7 @@ func InitializeTestAppParamsWithClientMocks(cfg *config.Config, db *gorm.DB, aut
 	budgetUsageChangeHook := services.NewBudgetUsageChangeHook(budgetWarningService)
 	budgetUsageService := services.NewConfiguredBudgetUsageService(budgetRepository, budgetUsageRepository, gatewayRepository, budgetUsageChangeHook, cfg)
 	costUsageRepository := repositories.NewCostUsageRepository(db)
-	costReportService := services.NewCostReportService(costUsageRepository, gatewayRepository)
+	costReportService := services.NewConfiguredCostReportService(costUsageRepository, gatewayRepository, cfg)
 	deploymentAckHandler := ProvideDeploymentAckHandler(deploymentRepository, core, budgetUsageService, costReportService)
 	webSocketController := ProvideWebSocketController(manager, eventHub, platformGatewayService, deploymentAckHandler, configConfig)
 	gatewayInternalAPIService := services.NewGatewayInternalAPIService(llmProviderRepository, llmProxyRepository, deploymentRepository, artifactRepository, gatewayRepository, infraResourceManager, v, core)
@@ -593,6 +594,7 @@ func InitializeTestAppParamsWithClientMocks(cfg *config.Config, db *gorm.DB, aut
 		ShadowAgentScanner:               shadowAgentScanner,
 		DeploymentTimeoutSweeper:         deploymentTimeoutSweeper,
 		BudgetUsage:                      budgetUsageService,
+		CostReports:                      costReportService,
 		BudgetWarnings:                   budgetWarningService,
 		ReconcileWorker:                  worker,
 		LLMTemplateStore:                 llmTemplateStore,
@@ -645,7 +647,7 @@ var clientProviderSet = wire.NewSet(
 )
 
 var serviceProviderSet = wire.NewSet(services.NewAgentManagerService, services.NewAgentKindService, services.NewInfraResourceManager, services.NewAgentTokenManagerService, ProvideGitCredentialsService, services.NewRepositoryService, services.NewMonitorExecutor, services.NewMonitorManagerService, ProvideThunderConfig, services.NewMonitorSchedulerService, ProvideAgentIdentityInjectionServiceWithEndpointResolver, services.NewAgentThunderReconcilerService, services.NewA2ACardFetcher, services.NewA2ACardReconcilerService, services.NewProjectMCPCapabilityDiscoveryService, services.NewConfiguredDeploymentTimeoutSweeper, services.NewA2AAgentCardService, ProvideTxRunner, services.NewAgentExposurePublisher, services.NewA2APublisher, services.NewA2AProxyService, ProvideA2AProxyHooks, services.NewEvaluatorManagerService, services.NewEnvironmentService, ProvidePlatformGatewayService, services.NewLLMProviderTemplateService, services.NewLLMProviderService, services.NewLLMProxyService, services.NewLLMProviderDeploymentService, services.NewLLMProviderAPIKeyService, services.NewLLMProxyAPIKeyService, services.NewAgentAPIKeyService, services.NewLLMProxyDeploymentService, services.NewMCPProxyService, ProvidePolicyHubClient, services.NewProjectMCPProxyService, services.NewMCPProxyScopeService, wire.Bind(new(services.MCPProxyRedeployer), new(*services.MCPProxyService)), wire.Bind(new(controllers.MCPResourceServerIdentifierResolver), new(*services.MCPProxyService)), services.NewGatewayInternalAPIService, services.NewMonitorScoresService, services.NewBuildPublisherService, services.NewCatalogService, services.NewLLMProxyProvisioner, services.NewAgentConfigurationService, services.NewLLMTemplateStore, services.NewGitSecretService, services.NewAIApplicationService, ProvideEventBus,
-	ProvideEventPublisher, repositories.NewEventOutboxRepository, services.NewMonitorRunEvents, ProvideDestinationDrivers, services.NewEventDestinationService, services.NewEventSubscriptionService, wire.Bind(new(services.EventsCleaner), new(services.EventSubscriptionService)), wire.Bind(new(services.DestinationResolver), new(services.EventDestinationService)), services.NewEventDispatcherService, services.NewMonitorAlertService, services.NewMonitorAlertProcessor, ProvideShadowConnectors, services.NewShadowScanRunner, services.NewShadowAgentServiceWithScanRunner, wire.Bind(new(services.ShadowAgentLookup), new(services.AgentManagerService)), services.NewShadowAgentScanner, services.NewBudgetService, ProvideBudgetOrgHandleLookup, services.NewBudgetGatewayService, wire.Bind(new(services.BudgetGatewayNotifier), new(services.BudgetGatewayService)), services.NewPricingService, services.NewCostService, services.NewConfiguredBudgetUsageService, services.NewCostReportService, services.NewBudgetWarningService, services.NewBudgetUsageChangeHook, wire.Bind(new(services.BudgetReferenceGuard), new(services.BudgetService)),
+	ProvideEventPublisher, repositories.NewEventOutboxRepository, services.NewMonitorRunEvents, ProvideDestinationDrivers, services.NewEventDestinationService, services.NewEventSubscriptionService, wire.Bind(new(services.EventsCleaner), new(services.EventSubscriptionService)), wire.Bind(new(services.DestinationResolver), new(services.EventDestinationService)), services.NewEventDispatcherService, services.NewMonitorAlertService, services.NewMonitorAlertProcessor, ProvideShadowConnectors, services.NewShadowScanRunner, services.NewShadowAgentServiceWithScanRunner, wire.Bind(new(services.ShadowAgentLookup), new(services.AgentManagerService)), services.NewShadowAgentScanner, services.NewBudgetService, ProvideBudgetOrgHandleLookup, services.NewBudgetGatewayService, wire.Bind(new(services.BudgetGatewayNotifier), new(services.BudgetGatewayService)), services.NewPricingService, services.NewCostService, services.NewConfiguredBudgetUsageService, services.NewConfiguredCostReportService, services.NewBudgetWarningService, services.NewBudgetUsageChangeHook, wire.Bind(new(services.BudgetReferenceGuard), new(services.BudgetService)),
 )
 
 var instrumentationProviderSet = wire.NewSet(

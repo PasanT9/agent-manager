@@ -96,6 +96,7 @@ type AppParams struct {
 	ShadowAgentScanner               services.ShadowAgentScanner
 	DeploymentTimeoutSweeper         services.DeploymentTimeoutSweeper
 	BudgetUsage                      services.BudgetUsageService
+	CostReports                      services.CostReportService
 	BudgetWarnings                   services.BudgetWarningService
 	ReconcileWorker                  *reconcile.Worker
 

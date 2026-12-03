@@ -22,63 +22,126 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/wso2/agent-manager/agent-manager-service/config"
 	"github.com/wso2/agent-manager/agent-manager-service/models"
 	"github.com/wso2/agent-manager/agent-manager-service/repositories"
 	"github.com/wso2/agent-manager/agent-manager-service/utils"
 )
 
-// costBatchTimeout bounds the work on one cost batch; past it the batch gets no acknowledgement and
-// the gateway sends it again.
-const costBatchTimeout = 30 * time.Second
+// costWriteTimeout bounds one write of an organization's cost totals.
+const costWriteTimeout = 30 * time.Second
 
-// CostReportService applies the cost batches gateways send (cost.report) exactly once and
-// acknowledges them (cost.ack). A batch holds the cost INCREMENTS since the previous acknowledged
-// batch of its source (a gateway controller process) and is numbered: the control plane remembers
-// the last number it added per (organization, source), so a batch delivered twice, concurrently or
-// after a retry is added once. The numbers are kept in this process's memory only: a batch added
-// just before a restart, or by another replica, and then sent again is added again. The
-// acknowledgement is sent only after the commit, on the connection that sent the batch. A failure
-// the gateway can survive (the database is unreachable, the process is stopping) sends no
-// acknowledgement: the gateway sends the same batch again. The path is synchronous per batch; a
-// gateway has one batch in flight per source.
+// CostReportService keeps the cost totals gateways report (cost.report). A row is the running
+// total one source counted for one combination of values in one month. As BudgetUsageService does
+// with spend, the control plane keeps the higher total of each source, so a repeated, late or
+// lower row changes nothing and nothing is acknowledged; what a combination cost is the sum over
+// its sources. Gateways send what changed, and all their totals when they connect. The totals are
+// held in memory per organization and written every flush interval, so a gateway's connection
+// never waits on the database, and what the database could not take is written later.
 type CostReportService interface {
 	GatewayMessageHandler
+	// Start writes the held totals every flush interval until ctx ends or Stop is called.
+	Start(ctx context.Context) error
+	// Stop writes what is held and stops.
+	Stop() error
 }
 
+// costRowID names one source's total for one combination of values in one month.
+type costRowID struct {
+	month  time.Time
+	key    uuid.UUID
+	source string
+}
+
+// heldCosts are an organization's totals waiting to be written: the highest reported for each.
+type heldCosts map[costRowID]models.CostUsage
+
 type costReportService struct {
-	repo repositories.CostUsageRepository
-	orgs gatewayOrgs
-	now  func() time.Time
+	repo  repositories.CostUsageRepository
+	orgs  gatewayOrgs
+	flush time.Duration
+	now   func() time.Time
+
+	mu      sync.Mutex
+	pending map[string]heldCosts // by organization ID
+
+	started  atomic.Bool
+	stopCh   chan struct{}
+	stopOnce sync.Once
+	done     sync.WaitGroup
 
 	// keptFrom is the first kept month per organization already purged by this process: the first
-	// batch of a new month deletes what no longer counts, not a schedule.
+	// write of a new month deletes what no longer counts, not a schedule.
 	retentionMu sync.Mutex
 	keptFrom    map[string]time.Time
 
-	// senders remembers the last batch added of each gateway controller process.
-	sendersMu sync.Mutex
-	senders   map[costSenderKey]*costSender
-
-	// skipLog limits the log lines about rows that are skipped: a gateway that keeps sending the
-	// same bad row must not fill the log.
+	// skipLog limits the log lines about rows that are skipped or dropped: a gateway that keeps
+	// sending the same bad row must not fill the log.
 	skipLog logLimiter
 }
 
-// NewCostReportService creates a CostReportService.
-func NewCostReportService(repo repositories.CostUsageRepository, gatewayRepo repositories.GatewayRepository) CostReportService {
-	return &costReportService{
-		repo: repo, orgs: gatewayOrgs{repo: gatewayRepo}, now: time.Now, keptFrom: map[string]time.Time{},
-		senders: map[costSenderKey]*costSender{},
+// NewCostReportService creates a CostReportService that writes every flush (a value of 0 or less
+// is 2 seconds).
+func NewCostReportService(repo repositories.CostUsageRepository, gatewayRepo repositories.GatewayRepository, flush time.Duration) CostReportService {
+	if flush <= 0 {
+		flush = defaultUsageFlush
 	}
+	return &costReportService{
+		repo: repo, orgs: gatewayOrgs{repo: gatewayRepo}, flush: flush, now: time.Now,
+		pending: map[string]heldCosts{}, stopCh: make(chan struct{}), keptFrom: map[string]time.Time{},
+	}
+}
+
+// NewConfiguredCostReportService reads the flush interval from cfg: the one of budget usage.
+func NewConfiguredCostReportService(repo repositories.CostUsageRepository, gatewayRepo repositories.GatewayRepository, cfg *config.Config) CostReportService {
+	return NewCostReportService(repo, gatewayRepo, time.Duration(cfg.BudgetUsageFlushSeconds)*time.Second)
+}
+
+func (s *costReportService) Start(ctx context.Context) error {
+	s.started.Store(true)
+	s.done.Add(1)
+	slog.Info("Cost usage writer started", "flushInterval", s.flush)
+	go func() {
+		defer s.done.Done()
+		defer slog.Info("Cost usage writer stopped")
+		ticker := time.NewTicker(s.flush)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				s.writePending(context.WithoutCancel(ctx))
+				return
+			case <-s.stopCh:
+				s.writePending(context.WithoutCancel(ctx))
+				return
+			case <-ticker.C:
+				s.writePending(ctx)
+			}
+		}
+	}()
+	return nil
+}
+
+// Stop writes what is held and stops. Totals a crashed process never wrote reach another one: its
+// gateways reconnect there and send every total again.
+func (s *costReportService) Stop() error {
+	s.stopOnce.Do(func() {
+		close(s.stopCh)
+		s.done.Wait()
+	})
+	return nil
 }
 
 func (s *costReportService) logSkipped(log *slog.Logger, msg string, args ...any) {
@@ -87,158 +150,134 @@ func (s *costReportService) logSkipped(log *slog.Logger, msg string, args ...any
 	}
 }
 
-// HandleGatewayMessage applies a cost.report payload and answers with a cost.ack through reply.
-func (s *costReportService) HandleGatewayMessage(ctx context.Context, gatewayID string, payload json.RawMessage, reply GatewayReply) {
+// HandleGatewayMessage takes a gateway's cost.report payload: held until the next flush once
+// started. Before Start it writes inline, so a caller without the flush worker (a test) still sees
+// the totals written.
+func (s *costReportService) HandleGatewayMessage(ctx context.Context, gatewayID string, payload json.RawMessage) {
 	log := slog.With("gatewayID", utils.SanitizeForLog(gatewayID))
-	ctx, cancel := context.WithTimeout(ctx, costBatchTimeout)
-	defer cancel()
-	ack, send := s.apply(ctx, gatewayID, payload, log)
-	if !send || reply == nil {
-		return
-	}
-	// The batch is committed (or rejected): a failed reply changes nothing, the gateway sends the
-	// batch again and is told duplicate.
-	if err := reply(models.GatewayOutboundMessage{Type: models.GatewayMessageCostAck, Payload: ack}); err != nil {
-		log.Warn("Failed to send a cost acknowledgement", "source", keyForLog(ack.Source), "seq", ack.Seq,
-			"status", ack.Status, "error", utils.SanitizeForLog(err.Error()))
-	}
-}
-
-// apply validates and applies a batch. The bool is false when no acknowledgement may be sent.
-func (s *costReportService) apply(ctx context.Context, gatewayID string, payload json.RawMessage, log *slog.Logger) (models.CostAck, bool) {
 	var msg models.CostReportMessage
 	if err := json.Unmarshal(payload, &msg); err != nil {
-		// A type error still fills the fields that parsed, so the gateway can tell which batch it was.
-		return s.rejected(log, msg, "the payload is not a cost report"), true
+		log.Error("Failed to parse a cost report", "error", utils.SanitizeForLog(err.Error()))
+		return
 	}
-	if err := checkCostSource(msg.Source); err != nil {
-		msg.Source = ""
-		return s.rejected(log, msg, err.Error()), true
+	if len(msg.Rows) > models.MaxCostReportRows {
+		s.logSkipped(log, "Cost report ignored",
+			"reason", fmt.Sprintf("it has %d rows, at most %d", len(msg.Rows), models.MaxCostReportRows))
+		return
 	}
-	switch {
-	case msg.Seq == 0:
-		return s.rejected(log, msg, "seq is missing"), true
-	case msg.Seq > math.MaxInt64:
-		return s.rejected(log, msg, "seq is too large"), true
-	case len(msg.Rows) > models.MaxCostReportRows:
-		return s.rejected(log, msg, fmt.Sprintf("the batch has %d rows, at most %d", len(msg.Rows), models.MaxCostReportRows)), true
-	}
-	// The organization is the gateway's, never what the message says. A gateway that cannot be read
-	// is a failure to retry, not a bad batch.
+	// The organization is the gateway's, never what the message says.
 	ouID, ok := s.orgs.of(gatewayID, log)
 	if !ok {
-		return models.CostAck{}, false
+		return
 	}
-	rows, skipped := s.validate(ouID, msg.Rows, log)
-	log = log.With("source", msg.Source, "seq", msg.Seq)
-	applied, err := s.addOnce(ctx, ouID, msg.Source, msg.Seq, rows)
-	if err != nil {
-		if isDataError(err) {
-			// The database refuses this batch's data (for example a sum that no longer fits its
-			// column); a retry would fail the same way, so the gateway is told to drop it.
-			log.Error("Cost batch rejected by the database", "error", utils.SanitizeForLog(err.Error()))
-			return models.CostAck{
-				Source: msg.Source, Seq: msg.Seq, Status: models.CostAckRejected,
-				Reason: "the database rejected the batch",
-			}, true
-		}
-		log.Error("Failed to apply a cost batch; it will be sent again", "error", utils.SanitizeForLog(err.Error()))
-		return models.CostAck{}, false
+	held := s.validate(ouID, msg.Rows, log)
+	if !s.started.Load() {
+		s.write(ctx, ouID, held, log)
+		return
 	}
-	s.dropOldMonths(ctx, ouID, costFirstMonth(s.now()), log)
-	if !applied {
-		log.Debug("Duplicate cost batch ignored")
-		return models.CostAck{Source: msg.Source, Seq: msg.Seq, Status: models.CostAckDuplicate}, true
-	}
-	log.Debug("Cost batch applied", "rows", len(rows), "skipped", skipped)
-	return models.CostAck{Source: msg.Source, Seq: msg.Seq, Status: models.CostAckApplied, Applied: len(rows), Skipped: skipped}, true
+	log.Debug("Cost report received", "rows", len(held))
+	s.coalesce(ouID, held)
 }
 
-// costSenderRetention is how long a sender is remembered without a batch. A sender has one batch in
-// flight, so its next batch shows the last one's acknowledgement arrived; the number of a sender that
-// never sends again (a restarted gateway controller) is forgotten after this.
-const costSenderRetention = 60 * 24 * time.Hour
-
-type costSenderKey struct{ ouID, source string }
-
-// costSender is the last cost batch added of one gateway controller process.
-type costSender struct {
-	mu      sync.Mutex // one batch of a sender is added at a time
-	lastSeq uint64     // guarded by mu
-	seenAt  time.Time  // guarded by costReportService.sendersMu
-}
-
-// addOnce adds a batch's rows unless its sender's batch of this or a later number was added already
-// (false). A gap in the numbers is accepted. A batch that fails is not remembered.
-func (s *costReportService) addOnce(ctx context.Context, ouID, source string, seq uint64, rows []models.CostUsage) (bool, error) {
-	sender := s.sender(costSenderKey{ouID, source})
-	// A second delivery that arrives while the first is being added waits for it.
-	sender.mu.Lock()
-	defer sender.mu.Unlock()
-	if seq <= sender.lastSeq {
-		return false, nil
-	}
-	if err := s.repo.Add(ctx, ouID, rows); err != nil {
-		return false, err
-	}
-	sender.lastSeq = seq
-	return true, nil
-}
-
-// sender returns what is remembered of a sender. A new sender is when the idle ones are forgotten.
-func (s *costReportService) sender(key costSenderKey) *costSender {
-	s.sendersMu.Lock()
-	defer s.sendersMu.Unlock()
-	now := s.now()
-	sender := s.senders[key]
-	if sender == nil {
-		for k, old := range s.senders {
-			if now.Sub(old.seenAt) > costSenderRetention {
-				delete(s.senders, k)
-			}
-		}
-		sender = &costSender{}
-		s.senders[key] = sender
-	}
-	sender.seenAt = now
-	return sender
-}
-
-// rejected builds the acknowledgement of a batch that is dropped as a whole.
-func (s *costReportService) rejected(log *slog.Logger, msg models.CostReportMessage, reason string) models.CostAck {
-	s.logSkipped(log, "Cost batch rejected", "reason", reason)
-	return models.CostAck{Source: msg.Source, Seq: msg.Seq, Status: models.CostAckRejected, Reason: reason}
-}
-
-// validate keeps the rows of a batch that are valid; the others are skipped, counted and logged, and
-// the rest is still applied.
-func (s *costReportService) validate(ouID string, raw []json.RawMessage, log *slog.Logger) ([]models.CostUsage, int) {
+// validate keeps the rows of a message that are valid; the others are skipped and logged, and the
+// rest is still applied.
+func (s *costReportService) validate(ouID string, raw []json.RawMessage, log *slog.Logger) heldCosts {
 	first := costFirstMonth(s.now())
-	rows := make([]models.CostUsage, 0, len(raw))
-	skipped := 0
+	held := heldCosts{}
 	for _, r := range raw {
 		var c models.ReportedCostUsage
 		if err := json.Unmarshal(r, &c); err != nil {
 			s.logSkipped(log, "Invalid cost usage ignored", "reason", "the row is not a cost row")
-			skipped++
 			continue
 		}
 		row, err := costRow(ouID, c)
 		if err != nil {
 			s.logSkipped(log, "Invalid cost usage ignored", "costKey", keyForLog(c.CostKey), "reason", err.Error())
-			skipped++
 			continue
 		}
 		if row.Month.Before(first) {
-			skipped++ // older than the kept months
-			continue
+			continue // older than the kept months
 		}
-		rows = append(rows, row)
+		mergeCost(held, row)
 	}
-	return rows, skipped
+	return held
 }
 
-// checkCostSource validates the source of a cost batch: 1 to 64 printable characters, no NUL.
+// mergeCost puts a total into m, keeping the higher cost and the higher counts when its row is
+// there already.
+func mergeCost(m heldCosts, row models.CostUsage) {
+	id := costRowID{row.Month, row.CostKey, row.Source}
+	if old, seen := m[id]; seen {
+		if !decimalGreater(row.Cost, old.Cost) {
+			row.Cost = old.Cost
+		}
+		row.MissingPriceRequests = max(row.MissingPriceRequests, old.MissingPriceRequests)
+		row.UsageUnavailableRequests = max(row.UsageUnavailableRequests, old.UsageUnavailableRequests)
+	}
+	m[id] = row
+}
+
+// coalesce merges totals into the organization's held ones, keeping the higher.
+func (s *costReportService) coalesce(ouID string, in heldCosts) {
+	if len(in) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.pending[ouID]
+	if p == nil {
+		p = heldCosts{}
+		s.pending[ouID] = p
+	}
+	for _, row := range in {
+		mergeCost(p, row)
+	}
+}
+
+// writePending writes every organization's held totals.
+func (s *costReportService) writePending(ctx context.Context) {
+	s.mu.Lock()
+	pending := s.pending
+	s.pending = map[string]heldCosts{}
+	s.mu.Unlock()
+	for ouID, held := range pending {
+		s.write(ctx, ouID, held, slog.With("orgId", ouID))
+	}
+}
+
+// write stores an organization's cost totals. What could not be written because the database
+// could not be reached or was busy is held again for the next flush: a quiet gateway may not
+// report it again. A row the database rejects for its data is dropped and logged, and does not
+// hold back the others.
+func (s *costReportService) write(ctx context.Context, ouID string, held heldCosts, log *slog.Logger) {
+	if len(held) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, costWriteTimeout)
+	defer cancel()
+	left := writeIsolating(slices.Collect(maps.Values(held)),
+		func(rows []models.CostUsage) error { return s.repo.Record(ctx, ouID, rows) },
+		func(row models.CostUsage, err error) {
+			code := ""
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) {
+				code = pgErr.Code
+			}
+			s.logSkipped(log, "Rejected cost usage dropped", "costKey", row.CostKey.String(), "sqlState", code)
+		})
+	if len(left) > 0 {
+		log.Error("Failed to record cost usage", "rows", len(left))
+		again := heldCosts{}
+		for _, row := range left {
+			mergeCost(again, row)
+		}
+		s.coalesce(ouID, again)
+		return
+	}
+	s.dropOldMonths(ctx, ouID, costFirstMonth(s.now()), log)
+}
+
+// checkCostSource validates the source of a cost row: 1 to 64 printable characters, no NUL.
 func checkCostSource(source string) error {
 	switch {
 	case source == "":
@@ -256,7 +295,7 @@ func checkCostSource(source string) error {
 	return nil
 }
 
-// costRow validates one reported cost increment.
+// costRow validates one reported cost total.
 func costRow(ouID string, c models.ReportedCostUsage) (models.CostUsage, error) {
 	month, err := time.Parse(time.DateOnly, c.Month)
 	if err != nil {
@@ -265,6 +304,9 @@ func costRow(ouID string, c models.ReportedCostUsage) (models.CostUsage, error) 
 	key, err := uuid.Parse(c.CostKey)
 	if err != nil {
 		return models.CostUsage{}, errors.New("costKey: not a UUID")
+	}
+	if err := checkCostSource(c.Source); err != nil {
+		return models.CostUsage{}, err
 	}
 	dims := models.CostDimensions{}
 	for _, f := range []struct{ name, value string }{
@@ -292,7 +334,7 @@ func costRow(ouID string, c models.ReportedCostUsage) (models.CostUsage, error) 
 		return models.CostUsage{}, fmt.Errorf("cost: %w", err)
 	}
 	return models.CostUsage{
-		OUID: ouID, Month: monthOf(month), CostKey: key,
+		OUID: ouID, Month: monthOf(month), CostKey: key, Source: c.Source,
 		Dimensions: dims, Cost: c.Cost,
 		MissingPriceRequests: c.MissingPriceRequests, UsageUnavailableRequests: c.UsageUnavailableRequests,
 	}, nil
@@ -354,9 +396,9 @@ func costFirstMonth(now time.Time) time.Time {
 	return monthOf(now).AddDate(0, -(costMonthsKept - 1), 0)
 }
 
-// dropOldMonths deletes the organization's months before first (and its idle cursors), once per new
-// first month on this process: when a month starts, the oldest kept one goes. A failure is tried
-// again with the next batch.
+// dropOldMonths deletes the organization's months before first, once per new first month on this
+// process: when a month starts, the oldest kept one goes. A failure is tried again with the next
+// write.
 func (s *costReportService) dropOldMonths(ctx context.Context, ouID string, first time.Time, log *slog.Logger) {
 	s.retentionMu.Lock()
 	done := s.keptFrom[ouID].Equal(first)

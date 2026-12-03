@@ -47,7 +47,7 @@ func TestDeploymentAckHandlerRecordsAgentAcksUnderEitherResourceType(t *testing.
 			msg := `{"type":"deployment.ack","payload":{"deploymentId":"d-1","artifactId":"a-1","resourceType":"` +
 				resourceType + `","action":"deploy","status":"success"}}`
 
-			assert.True(t, NewDeploymentAckHandler(repo, nil).HandleMessage("gw-1", []byte(msg), nil))
+			assert.True(t, NewDeploymentAckHandler(repo, nil).HandleMessage("gw-1", []byte(msg)))
 
 			calls := repo.ApplyAckCalls()
 			require.Len(t, calls, 1)
@@ -68,7 +68,7 @@ func TestDeploymentAckHandlerAppliesAnUndeployAckWithNoDeploymentID(t *testing.T
 			msg := `{"type":"deployment.ack","payload":{"deploymentId":"","artifactId":"a-1","resourceType":"` +
 				resourceType + `","action":"undeploy","status":"success"}}`
 
-			assert.True(t, NewDeploymentAckHandler(repo, nil).HandleMessage("gw-1", []byte(msg), nil))
+			assert.True(t, NewDeploymentAckHandler(repo, nil).HandleMessage("gw-1", []byte(msg)))
 
 			calls := repo.ApplyAckCalls()
 			require.Len(t, calls, 1)
@@ -84,7 +84,7 @@ func TestDeploymentAckHandlerSkipsUnsupportedResourceTypes(t *testing.T) {
 	msg := `{"type":"deployment.ack","payload":{"deploymentId":"d-1","artifactId":"a-1","resourceType":"websubapi",` +
 		`"action":"deploy","status":"success"}}`
 
-	assert.True(t, NewDeploymentAckHandler(repo, nil).HandleMessage("gw-1", []byte(msg), nil))
+	assert.True(t, NewDeploymentAckHandler(repo, nil).HandleMessage("gw-1", []byte(msg)))
 	assert.Empty(t, repo.ApplyAckCalls())
 }
 
@@ -93,7 +93,7 @@ func TestAckAcceptsAPIResourceType(t *testing.T) {
 	msg := `{"type":"deployment.ack","payload":{"deploymentId":"d-1","artifactId":"a-1","resourceType":"api",` +
 		`"action":"deploy","status":"success"}}`
 
-	assert.True(t, NewDeploymentAckHandler(repo, nil).HandleMessage("gw-1", []byte(msg), nil))
+	assert.True(t, NewDeploymentAckHandler(repo, nil).HandleMessage("gw-1", []byte(msg)))
 	assert.Len(t, repo.ApplyAckCalls(), 1)
 }
 
@@ -107,7 +107,7 @@ func TestDeploymentAckHandlerPassesItsAfterLiveHook(t *testing.T) {
 	msg := `{"type":"deployment.ack","payload":{"deploymentId":"d-1","artifactId":"a-1","resourceType":"Agent",` +
 		`"action":"deploy","status":"success"}}`
 
-	assert.True(t, NewDeploymentAckHandler(repo, afterLive).HandleMessage("gw-1", []byte(msg), nil))
+	assert.True(t, NewDeploymentAckHandler(repo, afterLive).HandleMessage("gw-1", []byte(msg)))
 
 	calls := repo.ApplyAckCalls()
 	require.Len(t, calls, 1)
@@ -123,7 +123,7 @@ type usageSink struct {
 	calls     int
 }
 
-func (u *usageSink) HandleGatewayMessage(_ context.Context, gatewayID string, payload json.RawMessage, _ GatewayReply) {
+func (u *usageSink) HandleGatewayMessage(_ context.Context, gatewayID string, payload json.RawMessage) {
 	u.calls++
 	u.gatewayID, u.payload = gatewayID, string(payload)
 }
@@ -135,7 +135,7 @@ func TestDeploymentAckHandlerHandsBudgetUsageToItsRegisteredHandler(t *testing.T
 	h.RegisterMessageHandler(models.GatewayMessageBudgetUsage, sink)
 	msg := `{"type":"budget.usage","payload":{"usages":[{"budget":"support-llm-monthly","spent":"12.50"}],"costs":[]}}`
 
-	assert.True(t, h.HandleMessage("gw-1", []byte(msg), nil))
+	assert.True(t, h.HandleMessage("gw-1", []byte(msg)))
 
 	assert.Equal(t, 1, sink.calls)
 	assert.Equal(t, "gw-1", sink.gatewayID)
@@ -146,7 +146,7 @@ func TestDeploymentAckHandlerHandsBudgetUsageToItsRegisteredHandler(t *testing.T
 func TestDeploymentAckHandlerLeavesBudgetUsageUnhandledWithoutAHandler(t *testing.T) {
 	h := NewDeploymentAckHandler(&repomocks.DeploymentRepositoryMock{}, nil)
 
-	assert.False(t, h.HandleMessage("gw-1", []byte(`{"type":"budget.usage","payload":{}}`), nil))
+	assert.False(t, h.HandleMessage("gw-1", []byte(`{"type":"budget.usage","payload":{}}`)))
 }
 
 func TestDeploymentAckHandlerStillHandlesAcksWhenAMessageHandlerIsRegistered(t *testing.T) {
@@ -157,31 +157,8 @@ func TestDeploymentAckHandlerStillHandlesAcksWhenAMessageHandlerIsRegistered(t *
 	msg := `{"type":"deployment.ack","payload":{"deploymentId":"d-1","artifactId":"a-1","resourceType":"Agent",` +
 		`"action":"deploy","status":"success"}}`
 
-	assert.True(t, h.HandleMessage("gw-1", []byte(msg), nil))
+	assert.True(t, h.HandleMessage("gw-1", []byte(msg)))
 
 	assert.Len(t, repo.ApplyAckCalls(), 1)
 	assert.Zero(t, sink.calls)
-}
-
-type replySink struct{ got GatewayReply }
-
-func (r *replySink) HandleGatewayMessage(_ context.Context, _ string, _ json.RawMessage, reply GatewayReply) {
-	r.got = reply
-}
-
-// A handler is given the reply of the connection the message came from.
-func TestDeploymentAckHandler_HandlersGetTheReplyOfTheSender(t *testing.T) {
-	h := NewDeploymentAckHandler(&repomocks.DeploymentRepositoryMock{}, nil)
-	sink := &replySink{}
-	h.RegisterMessageHandler(models.GatewayMessageCostReport, sink)
-	var sent []any
-
-	assert.True(t, h.HandleMessage("gw-1", []byte(`{"type":"cost.report","payload":{}}`), func(msg any) error {
-		sent = append(sent, msg)
-		return nil
-	}))
-
-	require.NotNil(t, sink.got)
-	require.NoError(t, sink.got("ack"))
-	assert.Equal(t, []any{"ack"}, sent)
 }

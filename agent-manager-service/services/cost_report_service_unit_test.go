@@ -40,33 +40,30 @@ const (
 	costKey1 = "0192f4c1-5555-7000-8000-000000000001"
 	costKey2 = "0192f4c1-5555-7000-8000-000000000002"
 	costSrc  = "3f2b8c1e-9d4a-4e0b-8a57-6c1d2e3f4a5b"
+	costSrc2 = "9a1c7d20-55e4-4b0f-b3c1-0d6e8f2a7b41"
 )
 
 func juneCost(key, cost string, missing, unavailable int64) models.ReportedCostUsage {
 	return models.ReportedCostUsage{
-		Month: "2026-06-01", CostKey: key, Project: "online-shop", Agent: "returns-bot", APIKey: "ci-key", User: "alice@wso2.com",
+		Source: costSrc, Month: "2026-06-01", CostKey: key, Project: "online-shop", Agent: "returns-bot", APIKey: "ci-key", User: "alice@wso2.com",
 		LLMProvider: "openai", Model: "gpt-4.1", Cost: cost, MissingPriceRequests: missing, UsageUnavailableRequests: unavailable,
 	}
 }
 
-type appliedBatch struct {
+type recordedCosts struct {
 	ou   string
 	rows []models.CostUsage
 }
 
-// costReportFixture is a cost report service over a mocked repository that keeps a log of calls, in order
-// with the replies, and can fail.
+// costReportFixture is a cost report service over a mocked repository that can fail.
 type costReportFixture struct {
 	svc *costReportService
 	now time.Time
 
-	events  []string // "apply" and "reply:<status>" in order
-	batches []appliedBatch
-	acks    []models.CostAck
-	cut     []string // "<ou>@<month>" per DeleteBefore
+	writes []recordedCosts
+	cut    []string // "<ou>@<month>" per DeleteBefore
 
-	applyErr error
-	replyErr error
+	fail     error
 	gatewayQ int
 }
 
@@ -74,12 +71,11 @@ func newCostReportFixture(t *testing.T) *costReportFixture {
 	t.Helper()
 	f := &costReportFixture{now: time.Date(2026, time.June, 17, 9, 0, 0, 0, time.UTC)}
 	repo := &repomocks.CostUsageRepositoryMock{
-		AddFunc: func(_ context.Context, ou string, rows []models.CostUsage) error {
-			f.events = append(f.events, "apply")
-			if f.applyErr != nil {
-				return f.applyErr
+		RecordFunc: func(_ context.Context, ou string, rows []models.CostUsage) error {
+			if f.fail != nil {
+				return f.fail
 			}
-			f.batches = append(f.batches, appliedBatch{ou, rows})
+			f.writes = append(f.writes, recordedCosts{ou, rows})
 			return nil
 		},
 		DeleteBeforeFunc: func(_ context.Context, ou string, before time.Time) (int64, error) {
@@ -98,27 +94,16 @@ func newCostReportFixture(t *testing.T) *costReportFixture {
 			return nil, gorm.ErrRecordNotFound
 		},
 	}
-	f.svc = NewCostReportService(repo, gateways).(*costReportService)
+	f.svc = NewCostReportService(repo, gateways, time.Hour).(*costReportService)
 	f.svc.now = func() time.Time { return f.now }
 	return f
 }
 
-func (f *costReportFixture) reply(msg any) error {
-	out, ok := msg.(models.GatewayOutboundMessage)
-	if !ok || out.Type != models.GatewayMessageCostAck {
-		return fmt.Errorf("unexpected reply %T", msg)
-	}
-	ack := out.Payload.(models.CostAck)
-	f.events = append(f.events, "reply:"+ack.Status)
-	f.acks = append(f.acks, ack)
-	return f.replyErr
-}
-
 func (f *costReportFixture) sendRaw(gw *models.Gateway, payload string) {
-	f.svc.HandleGatewayMessage(context.Background(), gw.UUID.String(), json.RawMessage(payload), f.reply)
+	f.svc.HandleGatewayMessage(context.Background(), gw.UUID.String(), json.RawMessage(payload))
 }
 
-func (f *costReportFixture) send(t *testing.T, gw *models.Gateway, source string, seq uint64, rows ...models.ReportedCostUsage) {
+func (f *costReportFixture) send(t *testing.T, gw *models.Gateway, rows ...models.ReportedCostUsage) {
 	t.Helper()
 	raw := make([]json.RawMessage, len(rows))
 	for i, r := range rows {
@@ -126,181 +111,161 @@ func (f *costReportFixture) send(t *testing.T, gw *models.Gateway, source string
 		require.NoError(t, err)
 		raw[i] = b
 	}
-	payload, err := json.Marshal(models.CostReportMessage{Source: source, Seq: seq, Rows: raw})
+	payload, err := json.Marshal(models.CostReportMessage{Rows: raw})
 	require.NoError(t, err)
 	f.sendRaw(gw, string(payload))
 }
 
-func (f *costReportFixture) onlyAck(t *testing.T) models.CostAck {
-	t.Helper()
-	require.Len(t, f.acks, 1)
-	return f.acks[0]
-}
-
-func TestCostReportService_AppliedBatchIsAcknowledgedAfterTheCommit(t *testing.T) {
-	f := newCostReportFixture(t)
-
-	f.send(t, usageGatewayWSO2, costSrc, 7, juneCost(costKey1, "42.10", 1, 0), juneCost(costKey2, "0.000001", 0, 2))
-
-	assert.Equal(t, []string{"apply", "reply:applied"}, f.events, "the ack follows the commit")
-	assert.Equal(t, models.CostAck{Source: costSrc, Seq: 7, Status: "applied", Applied: 2}, f.onlyAck(t))
-	require.Len(t, f.batches, 1)
-	b := f.batches[0]
-	assert.Equal(t, "ou-wso2", b.ou, "the gateway's organization")
-	require.Len(t, b.rows, 2)
-	assert.Equal(t, "42.10", b.rows[0].Cost)
-	assert.Equal(t, models.CostDimensions{
-		"project": "online-shop", "agent": "returns-bot", "apiKey": "ci-key", "user": "alice@wso2.com",
-		"llmProvider": "openai", "model": "gpt-4.1",
-	}, b.rows[0].Dimensions)
-}
-
-func TestCostReportService_AckJSONShape(t *testing.T) {
-	b, err := json.Marshal(models.GatewayOutboundMessage{
-		Type:    models.GatewayMessageCostAck,
-		Payload: models.CostAck{Source: "s", Seq: 3, Status: "rejected", Reason: "seq is missing"},
-	})
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"type":"cost.ack","payload":{"source":"s","seq":3,"status":"rejected","applied":0,"skipped":0,"reason":"seq is missing"}}`, string(b))
-	b, err = json.Marshal(models.GatewayOutboundMessage{
-		Type:    models.GatewayMessageCostAck,
-		Payload: models.CostAck{Source: "s", Seq: 3, Status: "duplicate"},
-	})
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"type":"cost.ack","payload":{"source":"s","seq":3,"status":"duplicate","applied":0,"skipped":0}}`, string(b))
-}
-
-func TestCostReportService_ARepeatedOrOlderBatchIsADuplicate(t *testing.T) {
-	f := newCostReportFixture(t)
-	for _, step := range []struct {
-		seq  uint64
-		want string
-	}{{4, "applied"}, {4, "duplicate"}, {3, "duplicate"}, {9, "applied"}, {5, "duplicate"}, {10, "applied"}} {
-		f.acks = nil
-		f.send(t, usageGatewayWSO2, costSrc, step.seq, juneCost(costKey1, "1", 0, 0))
-		assert.Equal(t, step.want, f.onlyAck(t).Status, "seq %d", step.seq)
+// written are the rows of every write as "<cost key>/<source>" -> "<cost> <missing> <unavailable>".
+func (f *costReportFixture) written() map[string]string {
+	out := map[string]string{}
+	for _, w := range f.writes {
+		for _, r := range w.rows {
+			out[r.CostKey.String()+"/"+r.Source] = fmt.Sprintf("%s %d %d", r.Cost, r.MissingPriceRequests, r.UsageUnavailableRequests)
+		}
 	}
-	assert.Len(t, f.batches, 3, "only seq 4, 9 and 10 reach the database; a gap is accepted")
-
-	f.acks = nil
-	f.send(t, usageGatewayWSO2, "another-source", 1, juneCost(costKey1, "1", 0, 0))
-	assert.Equal(t, models.CostAck{Source: "another-source", Seq: 1, Status: "applied", Applied: 1}, f.onlyAck(t))
+	return out
 }
 
-func TestCostReportService_AnIdleSenderIsForgotten(t *testing.T) {
+func fromSource(source string, c models.ReportedCostUsage) models.ReportedCostUsage {
+	c.Source = source
+	return c
+}
+
+func TestCostReportService_BeforeStartTheMessageIsWrittenInline(t *testing.T) {
 	f := newCostReportFixture(t)
-	send := func(source string, seq uint64) string {
-		f.acks = nil
-		f.send(t, usageGatewayWSO2, source, seq, juneCost(costKey1, "1", 0, 0))
-		return f.onlyAck(t).Status
+
+	f.send(t, usageGatewayWSO2, juneCost(costKey1, "42.10", 1, 0), juneCost(costKey2, "0.000001", 0, 2))
+
+	require.Len(t, f.writes, 1)
+	assert.Equal(t, "ou-wso2", f.writes[0].ou, "the gateway's organization")
+	assert.Equal(t, map[string]string{costKey1 + "/" + costSrc: "42.10 1 0", costKey2 + "/" + costSrc: "0.000001 0 2"}, f.written())
+	for _, r := range f.writes[0].rows {
+		assert.Equal(t, models.CostDimensions{
+			"project": "online-shop", "agent": "returns-bot", "apiKey": "ci-key", "user": "alice@wso2.com",
+			"llmProvider": "openai", "model": "gpt-4.1",
+		}, r.Dimensions)
 	}
-	send("idle", 1)
-	send("active", 1)
-
-	f.now = f.now.Add(costSenderRetention - time.Hour)
-	assert.Equal(t, "duplicate", send("active", 1))
-	f.now = f.now.Add(2 * time.Hour)
-	send("new", 1) // a new sender: the idle ones are forgotten
-
-	assert.Len(t, f.svc.senders, 2)
-	assert.Equal(t, "duplicate", send("active", 1), "a sender heard from lately stays")
 }
 
-func TestCostReportService_NoAckWhenTheCommitFails(t *testing.T) {
+func TestCostReportService_HeldTotalsKeepTheHigherOfEachSource(t *testing.T) {
 	f := newCostReportFixture(t)
-	f.applyErr = &pgconn.PgError{Code: "40P01", Message: "deadlock detected"}
+	require.NoError(t, f.svc.Start(context.Background()))
+	t.Cleanup(func() { _ = f.svc.Stop() })
 
-	f.send(t, usageGatewayWSO2, costSrc, 4, juneCost(costKey1, "1", 0, 0))
-	f.applyErr = errors.New("connection reset by peer")
-	f.send(t, usageGatewayWSO2, costSrc, 4, juneCost(costKey1, "1", 0, 0))
+	// A running total, a repeat, a late lower one with a higher count, then a higher one; a second
+	// source of the same combination stays apart.
+	for _, c := range []models.ReportedCostUsage{
+		juneCost(costKey1, "10.00", 1, 0), juneCost(costKey1, "10.00", 1, 0), juneCost(costKey1, "9.00", 3, 1),
+		juneCost(costKey1, "13", 0, 0), juneCost(costKey1, "12.50", 2, 0), fromSource(costSrc2, juneCost(costKey1, "4", 0, 0)),
+	} {
+		f.send(t, usageGatewayWSO2, c)
+	}
+	assert.Empty(t, f.writes, "held until the flush; no database work per message")
 
-	assert.Empty(t, f.acks, "the gateway sends the same batch again")
-	assert.Equal(t, []string{"apply", "apply"}, f.events)
+	f.svc.writePending(context.Background())
 
-	// The retry after the database is back is acknowledged.
-	f.applyErr = nil
-	f.send(t, usageGatewayWSO2, costSrc, 4, juneCost(costKey1, "1", 0, 0))
-	assert.Equal(t, "applied", f.onlyAck(t).Status)
+	require.Len(t, f.writes, 1, "one write for everything held")
+	assert.Equal(t, map[string]string{costKey1 + "/" + costSrc: "13 3 1", costKey1 + "/" + costSrc2: "4 0 0"}, f.written())
 }
 
-func TestCostReportService_ADataErrorOfTheDatabaseRejectsTheBatch(t *testing.T) {
+func TestCostReportService_UnwrittenTotalsAreHeldAgainAndKeepTheHigher(t *testing.T) {
 	f := newCostReportFixture(t)
-	f.applyErr = fmt.Errorf("add: %w", &pgconn.PgError{Code: "22001", Message: "value too long"})
+	require.NoError(t, f.svc.Start(context.Background()))
+	t.Cleanup(func() { _ = f.svc.Stop() })
+	f.send(t, usageGatewayWSO2, juneCost(costKey1, "20", 4, 0))
 
-	f.send(t, usageGatewayWSO2, costSrc, 4, juneCost(costKey1, "1", 0, 0))
+	f.fail = &pgconn.PgError{Code: "40P01", Message: "deadlock detected"}
+	f.svc.writePending(context.Background())
+	f.fail = errors.New("connection reset by peer")
+	f.svc.writePending(context.Background())
+	require.Empty(t, f.writes)
 
-	ack := f.onlyAck(t)
-	assert.Equal(t, "rejected", ack.Status)
-	assert.Equal(t, uint64(4), ack.Seq)
-	assert.NotEmpty(t, ack.Reason)
+	// A lower report arrives meanwhile; the failed write must not lose the total it held.
+	f.send(t, usageGatewayWSO2, juneCost(costKey1, "15", 2, 0))
+	f.fail = nil
+	f.svc.writePending(context.Background())
+
+	assert.Equal(t, map[string]string{costKey1 + "/" + costSrc: "20 4 0"}, f.written())
+	f.writes = nil
+	f.svc.writePending(context.Background())
+	assert.Empty(t, f.writes, "nothing left held")
 }
 
-func TestCostReportService_AFailedReplyIsOnlyLogged(t *testing.T) {
+func TestCostReportService_StopWritesWhatIsHeld(t *testing.T) {
 	f := newCostReportFixture(t)
-	f.replyErr = errors.New("connection is closed")
+	require.NoError(t, f.svc.Start(context.Background()))
+	f.send(t, usageGatewayWSO2, juneCost(costKey1, "20", 0, 0))
 
-	f.send(t, usageGatewayWSO2, costSrc, 1, juneCost(costKey1, "1", 0, 0))
-	assert.Len(t, f.batches, 1, "the batch is committed")
+	require.NoError(t, f.svc.Stop())
 
-	// No reply function at all (no connection): nothing panics.
-	f.svc.HandleGatewayMessage(context.Background(), usageGatewayWSO2.UUID.String(),
-		json.RawMessage(`{"source":"s","seq":2,"rows":[]}`), nil)
-	assert.Len(t, f.batches, 2)
+	require.Len(t, f.writes, 1)
+	assert.NoError(t, f.svc.Stop(), "stopping twice is harmless")
 }
 
-func TestCostReportService_WholeBatchProblemsAreRejectedWithoutChanges(t *testing.T) {
+func TestCostReportService_ARowTheDatabaseRejectsIsDroppedAndTheRestIsWritten(t *testing.T) {
 	f := newCostReportFixture(t)
-	row := `{"month":"2026-06-01","costKey":"` + costKey1 + `","llmProvider":"openai","cost":"1","missingPriceRequests":0,"usageUnavailableRequests":0}`
+	poison := uuid.MustParse(costKey2)
+	var calls int
+	f.svc.repo = &repomocks.CostUsageRepositoryMock{
+		RecordFunc: func(_ context.Context, ou string, rows []models.CostUsage) error {
+			calls++
+			for _, r := range rows {
+				if r.CostKey == poison {
+					return fmt.Errorf("record: %w", &pgconn.PgError{Code: "22001", Message: "value too long"})
+				}
+			}
+			f.writes = append(f.writes, recordedCosts{ou, rows})
+			return nil
+		},
+		DeleteBeforeFunc: func(context.Context, string, time.Time) (int64, error) { return 0, nil },
+	}
+	require.NoError(t, f.svc.Start(context.Background()))
+	t.Cleanup(func() { _ = f.svc.Stop() })
+	rows := []models.ReportedCostUsage{juneCost(costKey2, "1", 0, 0)}
+	for range 5 {
+		rows = append(rows, juneCost(uuid.NewString(), "1", 0, 0))
+	}
+	f.send(t, usageGatewayWSO2, rows...)
+
+	f.svc.writePending(context.Background())
+
+	assert.Len(t, f.written(), 5)
+	calls = 0
+	f.svc.writePending(context.Background())
+	assert.Zero(t, calls, "the rejected row is not held for another flush")
+}
+
+func TestCostReportService_WholeMessageProblemsChangeNothing(t *testing.T) {
+	f := newCostReportFixture(t)
+	row := `{"source":"s","month":"2026-06-01","costKey":"` + costKey1 + `","llmProvider":"openai","cost":"1","missingPriceRequests":0,"usageUnavailableRequests":0}`
 	rows501 := strings.TrimSuffix(strings.Repeat(row+",", 501), ",")
 	for name, payload := range map[string]string{
-		"not json":          `[`,
-		"not an object":     `"cost"`,
-		"rows is a string":  `{"source":"s","seq":1,"rows":"many"}`,
-		"missing source":    `{"seq":1,"rows":[` + row + `]}`,
-		"blank source":      `{"source":"","seq":1,"rows":[` + row + `]}`,
-		"long source":       `{"source":"` + strings.Repeat("a", 65) + `","seq":1,"rows":[` + row + `]}`,
-		"unprintable":       `{"source":"a\u0000b","seq":1,"rows":[` + row + `]}`,
-		"missing seq":       `{"source":"s","rows":[` + row + `]}`,
-		"zero seq":          `{"source":"s","seq":0,"rows":[` + row + `]}`,
-		"negative seq":      `{"source":"s","seq":-1,"rows":[` + row + `]}`,
-		"fractional seq":    `{"source":"s","seq":1.5,"rows":[` + row + `]}`,
-		"seq beyond BIGINT": `{"source":"s","seq":18446744073709551615,"rows":[` + row + `]}`,
-		"501 rows":          `{"source":"s","seq":1,"rows":[` + rows501 + `]}`,
+		"not json":         `[`,
+		"not an object":    `"cost"`,
+		"rows is a string": `{"rows":"many"}`,
+		"no rows":          `{}`,
+		"501 rows":         `{"rows":[` + rows501 + `]}`,
 	} {
-		f.acks, f.batches = nil, nil
 		f.sendRaw(usageGatewayWSO2, payload)
-		ack := f.onlyAck(t)
-		assert.Equal(t, "rejected", ack.Status, name)
-		assert.NotEmpty(t, ack.Reason, name)
-		assert.Empty(t, f.batches, name)
-		assert.Zero(t, ack.Applied, name)
+		assert.Empty(t, f.writes, name)
 	}
 
-	// 500 rows are fine.
-	f.acks, f.batches = nil, nil
-	f.sendRaw(usageGatewayWSO2, `{"source":"s","seq":1,"rows":[`+strings.TrimSuffix(strings.Repeat(row+",", 500), ",")+`]}`)
-	assert.Equal(t, models.CostAck{Source: "s", Seq: 1, Status: "applied", Applied: 500}, f.onlyAck(t))
+	// 500 rows are fine; they are one total here.
+	f.sendRaw(usageGatewayWSO2, `{"rows":[`+strings.TrimSuffix(strings.Repeat(row+",", 500), ",")+`]}`)
+	require.Len(t, f.writes, 1)
+	assert.Len(t, f.writes[0].rows, 1)
 }
 
-func TestCostReportService_ARejectedAckNamesWhatParsed(t *testing.T) {
+func TestCostReportService_AnUnknownGatewayChangesNothing(t *testing.T) {
 	f := newCostReportFixture(t)
-	f.sendRaw(usageGatewayWSO2, `{"source":"s","seq":5,"rows":"many"}`)
-	ack := f.onlyAck(t)
-	assert.Equal(t, "s", ack.Source)
-	assert.EqualValues(t, 5, ack.Seq)
+	f.svc.HandleGatewayMessage(context.Background(), uuid.NewString(), json.RawMessage(`{"rows":[]}`))
+	assert.Empty(t, f.writes)
 }
 
-func TestCostReportService_AnUnknownGatewayGetsNoAckAndChangesNothing(t *testing.T) {
+func TestCostReportService_InvalidRowsAreSkipped(t *testing.T) {
 	f := newCostReportFixture(t)
-	f.svc.HandleGatewayMessage(context.Background(), uuid.NewString(),
-		json.RawMessage(`{"source":"s","seq":1,"rows":[]}`), f.reply)
-	assert.Empty(t, f.acks)
-	assert.Empty(t, f.batches)
-}
-
-func TestCostReportService_InvalidRowsAreSkippedAndCounted(t *testing.T) {
-	f := newCostReportFixture(t)
-	noPrice := juneCost(costKey2, "0.00", 7, 2)
+	noPrice := juneCost(costKey2, "0", 7, 2)
 	noPrice.Project, noPrice.Agent, noPrice.APIKey, noPrice.User, noPrice.Model = "", " ", "", "", ""
 	noPrice.Month = "2026-06-17" // any day of a month is that month
 	noPrice.LLMProvider = "anthropic"
@@ -314,8 +279,10 @@ func TestCostReportService_InvalidRowsAreSkippedAndCounted(t *testing.T) {
 		return c
 	}
 
-	f.send(t, usageGatewayWSO2, costSrc, 1,
+	f.send(t, usageGatewayWSO2,
 		juneCost(costKey1, "42.10", 1, 0), noPrice, older, kept,
+		bad(func(c *models.ReportedCostUsage) { c.Source = "" }),
+		bad(func(c *models.ReportedCostUsage) { c.Source = strings.Repeat("a", 65) }),
 		bad(func(c *models.ReportedCostUsage) { c.CostKey = "key-1" }),
 		bad(func(c *models.ReportedCostUsage) { c.Month = "06/2026" }),
 		bad(func(c *models.ReportedCostUsage) { c.LLMProvider = "  " }),
@@ -324,9 +291,9 @@ func TestCostReportService_InvalidRowsAreSkippedAndCounted(t *testing.T) {
 		bad(func(c *models.ReportedCostUsage) { c.UsageUnavailableRequests = -1 }),
 	)
 
-	assert.Equal(t, models.CostAck{Source: costSrc, Seq: 1, Status: "applied", Applied: 3, Skipped: 7}, f.onlyAck(t))
+	require.Len(t, f.writes, 1)
 	byKey := map[string]models.CostUsage{}
-	for _, r := range f.batches[0].rows {
+	for _, r := range f.writes[0].rows {
 		byKey[r.CostKey.String()] = r
 	}
 	require.Len(t, byKey, 3, "the valid rows inside the kept months")
@@ -341,13 +308,14 @@ func TestCostReportService_InvalidRowsAreSkippedAndCounted(t *testing.T) {
 
 func TestCostReportService_RowsOfTheWrongShapeAreSkipped(t *testing.T) {
 	f := newCostReportFixture(t)
-	good := `{"month":"2026-06-01","costKey":"` + costKey1 + `","llmProvider":"openai","cost":"1.5","missingPriceRequests":0,"usageUnavailableRequests":0}`
-	f.sendRaw(usageGatewayWSO2, `{"source":"s","seq":1,"rows":[`+good+`,null,"x",7,`+
-		`{"month":"2026-06-01","costKey":"`+costKey2+`","llmProvider":"openai","cost":1.5},`+
-		`{"month":"2026-06-01","costKey":"`+costKey2+`","llmProvider":"openai","cost":"1","missingPriceRequests":1.5},`+
-		`{"month":"2026-06-01","costKey":"`+costKey2+`","llmProvider":"openai","cost":"1","missingPriceRequests":99999999999999999999}]}`)
+	good := `{"source":"s","month":"2026-06-01","costKey":"` + costKey1 + `","llmProvider":"openai","cost":"1.5","missingPriceRequests":0,"usageUnavailableRequests":0}`
+	other := `{"source":"s","month":"2026-06-01","costKey":"` + costKey2 + `","llmProvider":"openai",`
+	f.sendRaw(usageGatewayWSO2, `{"rows":[`+good+`,null,"x",7,`+
+		other+`"cost":1.5},`+
+		other+`"cost":"1","missingPriceRequests":1.5},`+
+		other+`"cost":"1","missingPriceRequests":99999999999999999999}]}`)
 
-	assert.Equal(t, models.CostAck{Source: "s", Seq: 1, Status: "applied", Applied: 1, Skipped: 6}, f.onlyAck(t))
+	assert.Equal(t, map[string]string{costKey1 + "/s": "1.5 0 0"}, f.written())
 }
 
 func TestCostReportService_ValuesOverTheColumnLimitsAreSkipped(t *testing.T) {
@@ -358,7 +326,7 @@ func TestCostReportService_ValuesOverTheColumnLimitsAreSkipped(t *testing.T) {
 		mod(&c)
 		return c
 	}
-	f.send(t, usageGatewayWSO2, costSrc, 1,
+	f.send(t, usageGatewayWSO2,
 		juneCost(costKey1, "5.00", 0, 0),
 		row(func(c *models.ReportedCostUsage) { c.Cost = "1" + long(32) }),
 		row(func(c *models.ReportedCostUsage) { c.Project = long(64) }),
@@ -369,15 +337,15 @@ func TestCostReportService_ValuesOverTheColumnLimitsAreSkipped(t *testing.T) {
 		row(func(c *models.ReportedCostUsage) { c.LLMProvider = long(256) }),
 		row(func(c *models.ReportedCostUsage) { c.Model = "gpt\x00" }),
 	)
-	assert.Equal(t, models.CostAck{Source: costSrc, Seq: 1, Status: "applied", Applied: 1, Skipped: 8}, f.onlyAck(t))
+	assert.Equal(t, map[string]string{costKey1 + "/" + costSrc: "5.00 0 0"}, f.written())
 
 	// The limits themselves are valid.
-	f.acks = nil
-	f.send(t, usageGatewayWSO2, costSrc, 2, row(func(c *models.ReportedCostUsage) {
+	f.writes = nil
+	f.send(t, usageGatewayWSO2, row(func(c *models.ReportedCostUsage) {
 		c.Project, c.Agent, c.APIKey, c.User, c.Model, c.LLMProvider = long(63), long(63), long(255), long(255), long(255), long(255)
+		c.Source = long(64)
 	}))
-	assert.Equal(t, "applied", f.onlyAck(t).Status)
-	assert.Equal(t, 1, f.acks[0].Applied)
+	assert.Len(t, f.written(), 1)
 }
 
 func TestCostReportService_NonCanonicalAmountsSkipTheRow(t *testing.T) {
@@ -386,41 +354,37 @@ func TestCostReportService_NonCanonicalAmountsSkipTheRow(t *testing.T) {
 	for _, v := range []string{"+5", "1/3", "0x10", "1e100", " 5", "5.", ".5", "-1", "00.5", ""} {
 		rows = append(rows, juneCost(uuid.NewString(), v, 0, 0))
 	}
-	f.send(t, usageGatewayWSO2, costSrc, 1, rows...)
+	f.send(t, usageGatewayWSO2, rows...)
 
-	assert.Equal(t, models.CostAck{Source: costSrc, Seq: 1, Status: "applied", Applied: 1, Skipped: 10}, f.onlyAck(t))
-	require.Len(t, f.batches[0].rows, 1)
-	assert.Equal(t, "42.10", f.batches[0].rows[0].Cost)
+	assert.Equal(t, map[string]string{costKey1 + "/" + costSrc: "42.10 0 0"}, f.written())
 }
 
 func TestCostReportService_OrganizationIsTheGatewaysAndLookedUpOnce(t *testing.T) {
 	f := newCostReportFixture(t)
-	f.send(t, usageGatewayWSO2, costSrc, 1, juneCost(costKey1, "42.10", 0, 0))
-	f.send(t, usageGatewayAcme, costSrc, 1, juneCost(costKey1, "7.00", 0, 0))
-	f.send(t, usageGatewayWSO2, costSrc, 2, juneCost(costKey1, "1.00", 0, 0))
+	f.send(t, usageGatewayWSO2, juneCost(costKey1, "42.10", 0, 0))
+	f.send(t, usageGatewayAcme, juneCost(costKey1, "7.00", 0, 0))
+	f.send(t, usageGatewayWSO2, juneCost(costKey1, "43.10", 0, 0))
 
-	require.Len(t, f.batches, 3)
-	assert.Equal(t, "ou-wso2", f.batches[0].ou)
-	assert.Equal(t, "ou-acme", f.batches[1].ou, "the same source in another organization is that organization's")
-	assert.Equal(t, "ou-acme", f.batches[1].rows[0].OUID)
+	require.Len(t, f.writes, 3)
+	assert.Equal(t, "ou-wso2", f.writes[0].ou)
+	assert.Equal(t, "ou-acme", f.writes[1].ou, "the same source in another organization is that organization's")
+	assert.Equal(t, "ou-acme", f.writes[1].rows[0].OUID)
 	assert.Equal(t, 2, f.gatewayQ, "one lookup per gateway")
 }
 
 func TestCostReportService_RetentionDeletesOlderMonthsOncePerMonth(t *testing.T) {
 	f := newCostReportFixture(t)
-	send := func(gw *models.Gateway, seq uint64) {
-		f.send(t, gw, costSrc, seq, juneCost(costKey1, "1.00", 0, 0))
-	}
+	send := func(gw *models.Gateway) { f.send(t, gw, juneCost(costKey1, "1.00", 0, 0)) }
 
-	send(usageGatewayWSO2, 1)
-	send(usageGatewayWSO2, 2)
-	send(usageGatewayAcme, 1)
+	send(usageGatewayWSO2)
+	send(usageGatewayWSO2)
+	send(usageGatewayAcme)
 	sort.Strings(f.cut)
 	assert.Equal(t, []string{"ou-acme@2026-04-01", "ou-wso2@2026-04-01"}, f.cut, "months before current-2, once per organization")
 
 	f.now = time.Date(2026, time.July, 1, 0, 5, 0, 0, time.UTC)
-	send(usageGatewayWSO2, 3)
-	assert.Equal(t, "ou-wso2@2026-05-01", f.cut[len(f.cut)-1], "the first batch of the next month")
+	send(usageGatewayWSO2)
+	assert.Equal(t, "ou-wso2@2026-05-01", f.cut[len(f.cut)-1], "the first write of the next month")
 	assert.Len(t, f.cut, 3)
 }
 
@@ -433,7 +397,8 @@ func TestCostRow_PacksTheReportedFieldsIntoDimensions(t *testing.T) {
 		"agent": "returns-bot", "apiKey": "ci-key", "user": "alice@wso2.com", "llmProvider": "openai",
 	}, row.Dimensions)
 	_, hasSource := row.Dimensions["source"]
-	assert.False(t, hasSource)
+	assert.False(t, hasSource, "the source is a column, not a dimension")
+	assert.Equal(t, costSrc, row.Source)
 }
 
 // checkCostDimensions guards the shape of the stored object: known keys only, at most 16.

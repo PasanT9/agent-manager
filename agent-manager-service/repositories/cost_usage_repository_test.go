@@ -20,6 +20,7 @@ package repositories
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -42,88 +43,83 @@ func costTestOrg(t *testing.T) string {
 	return ouID
 }
 
-// costRow is an increment of the month that is monthsAfterAugust months after 2026-08.
+// costRow is a source's total in the month that is monthsAfterAugust months after 2026-08.
 func costRow(ouID string, monthsAfterAugust int, key uuid.UUID, cost string, missing, unavailable int64) models.CostUsage {
 	return models.CostUsage{
-		OUID: ouID, Month: utcDay(2026, time.Month(8+monthsAfterAugust), 1), CostKey: key,
+		OUID: ouID, Month: utcDay(2026, time.Month(8+monthsAfterAugust), 1), CostKey: key, Source: "redis-1",
 		Dimensions: models.CostDimensions{"project": "support-bot", "llmProvider": "openai-provider", "model": "gpt-4.1"},
 		Cost:       cost, MissingPriceRequests: missing, UsageUnavailableRequests: unavailable,
 	}
 }
 
-// costRows returns the organization's rows by cost key; a key has one row.
-func costRows(t *testing.T, repo CostUsageRepository, ouID string) map[uuid.UUID]models.CostUsage {
+func fromSource(source string, u models.CostUsage) models.CostUsage {
+	u.Source = source
+	return u
+}
+
+// costRows returns the organization's rows by cost key and source.
+func costRows(t *testing.T, repo CostUsageRepository, ouID string) map[string]models.CostUsage {
 	t.Helper()
 	rows, err := repo.Since(context.Background(), ouID, utcDay(2026, 1, 1))
 	require.NoError(t, err)
-	out := map[uuid.UUID]models.CostUsage{}
+	out := map[string]models.CostUsage{}
 	for _, r := range rows {
-		_, dup := out[r.CostKey]
-		require.False(t, dup, "cost key %s has more than one row", r.CostKey)
-		out[r.CostKey] = r
+		out[r.CostKey.String()+"/"+r.Source] = r
 	}
+	require.Len(t, out, len(rows))
 	return out
 }
 
-func TestCostUsageRepository_AddAddsIncrements(t *testing.T) {
+func ofSource(key uuid.UUID, source string) string { return key.String() + "/" + source }
+
+func TestCostUsageRepository_RecordKeepsTheHigherTotalOfEachSource(t *testing.T) {
 	ctx := context.Background()
 	repo := NewCostUsageRepository(db.GetDB())
 	ouID := costTestOrg(t)
 	key, other := uuid.New(), uuid.New()
+	record := func(rows ...models.CostUsage) { require.NoError(t, repo.Record(ctx, ouID, rows)) }
 
-	require.NoError(t, repo.Add(ctx, ouID, []models.CostUsage{costRow(ouID, 1, key, "12.50", 3, 1), costRow(ouID, 2, other, "0.000001", 0, 0)}))
-	require.NoError(t, repo.Add(ctx, ouID, []models.CostUsage{costRow(ouID, 1, key, "0.25", 1, 1)}))
-	require.NoError(t, repo.Add(ctx, ouID, []models.CostUsage{costRow(ouID, 1, key, "1.250", 0, 2)}))
+	record(costRow(ouID, 1, key, "12.50", 3, 1), costRow(ouID, 2, other, "0.000001", 0, 0))
+	first := costRows(t, repo, ouID)[ofSource(key, "redis-1")]
+	assert.Equal(t, "12.5", first.Cost, "stored without trailing zeros")
+
+	record(costRow(ouID, 1, key, "12.50", 3, 1)) // repeated
+	record(costRow(ouID, 1, key, "4.25", 1, 0))  // late
+	assert.Equal(t, first, costRows(t, repo, ouID)[ofSource(key, "redis-1")], "not even written")
+
+	record(costRow(ouID, 1, key, "100", 2, 4)) // "100" is higher than "12.5" as a number, not as text
+	record(costRow(ouID, 1, key, "99", 5, 0))  // lower cost, higher count: each keeps its own maximum
+	record(fromSource("redis-2", costRow(ouID, 1, key, "0.25", 1, 0)))
 
 	got := costRows(t, repo, ouID)
-	require.Len(t, got, 2)
-	assert.Equal(t, "14", got[key].Cost, "12.50 + 0.25 + 1.250, stored without trailing zeros")
-	assert.EqualValues(t, 4, got[key].MissingPriceRequests)
-	assert.EqualValues(t, 4, got[key].UsageUnavailableRequests)
-	assert.Equal(t, "0.000001", got[other].Cost)
-	assert.Equal(t, utcDay(2026, 10, 1), got[other].Month.UTC())
-	// The dimensions of the stored row stay.
-	assert.Equal(t, models.CostDimensions{"project": "support-bot", "llmProvider": "openai-provider", "model": "gpt-4.1"}, got[key].Dimensions)
+	require.Len(t, got, 3, "one row per combination and source")
+	assert.Equal(t, "100", got[ofSource(key, "redis-1")].Cost)
+	assert.EqualValues(t, 5, got[ofSource(key, "redis-1")].MissingPriceRequests)
+	assert.EqualValues(t, 4, got[ofSource(key, "redis-1")].UsageUnavailableRequests)
+	assert.Equal(t, "0.25", got[ofSource(key, "redis-2")].Cost)
+	assert.Equal(t, "0.000001", got[ofSource(other, "redis-1")].Cost)
+	assert.Equal(t, utcDay(2026, 10, 1), got[ofSource(other, "redis-1")].Month.UTC())
+	assert.Equal(t, models.CostDimensions{"project": "support-bot", "llmProvider": "openai-provider", "model": "gpt-4.1"}, got[ofSource(key, "redis-1")].Dimensions)
 }
 
-func TestCostUsageRepository_RowsOfOneKeyInABatchAreSummed(t *testing.T) {
+func TestCostUsageRepository_RowsOfOneSourceInABatchKeepTheHighest(t *testing.T) {
 	ctx := context.Background()
 	repo := NewCostUsageRepository(db.GetDB())
 	ouID := costTestOrg(t)
 	key := uuid.New()
 
-	require.NoError(t, repo.Add(ctx, ouID, []models.CostUsage{
-		costRow(ouID, 1, key, "0.1", 1, 0), costRow(ouID, 1, key, "0.2", 1, 0), costRow(ouID, 1, key, "0.3", 0, 1),
+	require.NoError(t, repo.Record(ctx, ouID, []models.CostUsage{
+		costRow(ouID, 1, key, "0.2", 2, 0), costRow(ouID, 1, key, "0.30", 1, 0), costRow(ouID, 1, key, "0.1", 0, 1),
 	}))
 
-	got := costRows(t, repo, ouID)[key]
-	assert.Equal(t, "0.6", got.Cost, "exact: 0.1 + 0.2 + 0.3, never floating point")
+	got := costRows(t, repo, ouID)[ofSource(key, "redis-1")]
+	assert.Equal(t, "0.3", got.Cost)
 	assert.EqualValues(t, 2, got.MissingPriceRequests)
 	assert.EqualValues(t, 1, got.UsageUnavailableRequests)
 }
 
-// A million increments of 0.000001 add up to exactly 1.
-func TestCostUsageRepository_SequentialBatchesAddUpExactly(t *testing.T) {
-	ctx := context.Background()
-	repo := NewCostUsageRepository(db.GetDB())
-	ouID := costTestOrg(t)
-	key := uuid.New()
-	batch := make([]models.CostUsage, 500)
-	for i := range batch {
-		batch[i] = costRow(ouID, 1, key, "0.000001", 1, 0)
-	}
-
-	for range 2000 { // 2000 batches x 500 rows = 1,000,000 increments
-		require.NoError(t, repo.Add(ctx, ouID, batch))
-	}
-
-	got := costRows(t, repo, ouID)[key]
-	assert.Equal(t, "1", got.Cost)
-	assert.EqualValues(t, 1_000_000, got.MissingPriceRequests)
-}
-
-// Writers racing on the same rows lose no increment.
-func TestCostUsageRepository_ConcurrentAddsEndAtTheExactTotal(t *testing.T) {
+// Writers racing on the same rows, in any order, end at the highest total.
+func TestCostUsageRepository_ConcurrentWritersEndAtTheHighestTotal(t *testing.T) {
 	ctx := context.Background()
 	repo := NewCostUsageRepository(db.GetDB())
 	ouID := costTestOrg(t)
@@ -131,49 +127,48 @@ func TestCostUsageRepository_ConcurrentAddsEndAtTheExactTotal(t *testing.T) {
 	const writers, batches = 6, 25
 
 	var wg sync.WaitGroup
-	for range writers {
+	for w := range writers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for range batches {
+			for b := range batches {
+				n := b
+				if w%2 == 1 {
+					n = batches - 1 - b // half of them report late totals first
+				}
 				rows := make([]models.CostUsage, len(keys))
 				for i, k := range keys {
-					rows[i] = costRow(ouID, 1, k, "0.01", 1, 0)
+					rows[len(keys)-1-i] = costRow(ouID, 1, k, strconv.Itoa(n+1), int64(n), 0)
 				}
-				assert.NoError(t, repo.Add(ctx, ouID, rows))
+				assert.NoError(t, repo.Record(ctx, ouID, rows))
 			}
 		}()
 	}
 	wg.Wait()
 
 	for _, k := range keys {
-		got := costRows(t, repo, ouID)[k]
-		assert.Equal(t, "1.5", got.Cost, "6 writers x 25 batches x 0.01")
-		assert.EqualValues(t, writers*batches, got.MissingPriceRequests)
+		got := costRows(t, repo, ouID)[ofSource(k, "redis-1")]
+		assert.Equal(t, "25", got.Cost)
+		assert.EqualValues(t, batches-1, got.MissingPriceRequests)
 	}
 }
 
-// A batch the database refuses (a sum that no longer fits the cost column) changes nothing, not even
-// the rows of an earlier insert of the same batch.
+// A batch the database refuses changes nothing, not even the rows of an earlier insert of the same
+// batch.
 func TestCostUsageRepository_ADataErrorChangesNothing(t *testing.T) {
 	ctx := context.Background()
 	repo := NewCostUsageRepository(db.GetDB())
 	ouID := costTestOrg(t)
-	key := uuid.New()
-	big := "1" + strings.Repeat("0", 31) // 32 characters: fits; adding 32 nines does not
-	require.NoError(t, repo.Add(ctx, ouID, []models.CostUsage{costRow(ouID, 2, key, big, 0, 0)}))
 	// More rows than one insert takes, in an earlier month so that they are written first.
 	batch := make([]models.CostUsage, 0, costInsertBatchSize+1)
 	for range costInsertBatchSize {
 		batch = append(batch, costRow(ouID, 1, uuid.New(), "1", 0, 0))
 	}
-	batch = append(batch, costRow(ouID, 2, key, strings.Repeat("9", 32), 0, 0))
+	batch = append(batch, fromSource(strings.Repeat("s", 65), costRow(ouID, 2, uuid.New(), "1", 0, 0)))
 
-	require.Error(t, repo.Add(ctx, ouID, batch))
+	require.Error(t, repo.Record(ctx, ouID, batch))
 
-	rows := costRows(t, repo, ouID)
-	require.Len(t, rows, 1, "no new row")
-	assert.Equal(t, big, rows[key].Cost)
+	assert.Empty(t, costRows(t, repo, ouID))
 }
 
 // Months older than the retention window are deleted, per organization.
@@ -182,15 +177,15 @@ func TestCostUsageRepository_DeleteBefore(t *testing.T) {
 	repo := NewCostUsageRepository(db.GetDB())
 	acme, globex := costTestOrg(t), costTestOrg(t)
 	old, recent, foreign := uuid.New(), uuid.New(), uuid.New()
-	require.NoError(t, repo.Add(ctx, acme, []models.CostUsage{costRow(acme, 0, old, "1.00", 0, 0), costRow(acme, 3, recent, "2.00", 0, 0)}))
-	require.NoError(t, repo.Add(ctx, globex, []models.CostUsage{costRow(globex, 0, foreign, "3.00", 0, 0)}))
+	require.NoError(t, repo.Record(ctx, acme, []models.CostUsage{costRow(acme, 0, old, "1.00", 0, 0), costRow(acme, 3, recent, "2.00", 0, 0)}))
+	require.NoError(t, repo.Record(ctx, globex, []models.CostUsage{costRow(globex, 0, foreign, "3.00", 0, 0)}))
 
 	deleted, err := repo.DeleteBefore(ctx, acme, utcDay(2026, 10, 1))
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, deleted)
-	assert.Contains(t, costRows(t, repo, acme), recent)
-	assert.NotContains(t, costRows(t, repo, acme), old)
-	assert.Contains(t, costRows(t, repo, globex), foreign, "another organization's months stay")
+	assert.Contains(t, costRows(t, repo, acme), ofSource(recent, "redis-1"))
+	assert.NotContains(t, costRows(t, repo, acme), ofSource(old, "redis-1"))
+	assert.Contains(t, costRows(t, repo, globex), ofSource(foreign, "redis-1"), "another organization's months stay")
 
 	since, err := repo.Since(ctx, acme, utcDay(2026, 12, 1))
 	require.NoError(t, err)
@@ -201,5 +196,5 @@ func TestCostUsageRepository_TableHasItsKey(t *testing.T) {
 	var cols []string
 	require.NoError(t, db.GetDB().Raw(`SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
  WHERE i.indrelid = ?::regclass AND i.indisprimary ORDER BY a.attname`, "cost_usages").Scan(&cols).Error)
-	assert.Equal(t, []string{"cost_key", "month", "ou_id"}, cols, "no source column in the key")
+	assert.Equal(t, []string{"cost_key", "month", "ou_id", "source"}, cols)
 }

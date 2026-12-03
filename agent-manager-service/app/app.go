@@ -397,6 +397,10 @@ func Run(authProvider occlient.AuthProvider, secretProvider secretmanagersvc.Pro
 		slog.Error("failed to start budget usage writer", "error", err)
 		os.Exit(1)
 	}
+	if err := dependencies.CostReports.Start(budgetUsageCtx); err != nil {
+		slog.Error("failed to start cost usage writer", "error", err)
+		os.Exit(1)
+	}
 
 	reconcileWorkerCtx, reconcileWorkerCancel := context.WithCancel(backgroundCtx)
 	if err := dependencies.ReconcileWorker.Start(reconcileWorkerCtx); err != nil {
@@ -502,6 +506,9 @@ func Run(authProvider occlient.AuthProvider, secretProvider secretmanagersvc.Pro
 		budgetUsageCancel()
 		if err := dependencies.BudgetUsage.Stop(); err != nil {
 			slog.Error("error stopping budget usage writer", "error", err)
+		}
+		if err := dependencies.CostReports.Stop(); err != nil {
+			slog.Error("error stopping cost usage writer", "error", err)
 		}
 
 		reconcileWorkerCancel()

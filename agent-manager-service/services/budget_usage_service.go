@@ -54,24 +54,17 @@ const (
 // defaultUsageFlush is the flush interval when the configuration gives none.
 const defaultUsageFlush = 2 * time.Second
 
-// GatewayReply sends a message to the gateway whose message is being handled, on that gateway's
-// connection only (never to other connections, never through the event hub). It fails when the
-// connection is closed or the write times out; a handler that has already committed its work only
-// logs that, as the gateway sends the message again.
-type GatewayReply func(msg any) error
-
 // GatewayMessageHandler handles one type of message a gateway sends over its websocket
-// connection. gatewayID is the gateway the connection was authenticated as; reply answers on that
-// connection (nil when there is none, e.g. in a test).
+// connection. gatewayID is the gateway the connection was authenticated as.
 type GatewayMessageHandler interface {
-	HandleGatewayMessage(ctx context.Context, gatewayID string, payload json.RawMessage, reply GatewayReply)
+	HandleGatewayMessage(ctx context.Context, gatewayID string, payload json.RawMessage)
 }
 
 // BudgetUsageService keeps the spend totals gateways report. Gateways report running totals,
 // event-driven and in full when they connect. Spend totals are shared by every gateway on one spend
 // tracker. A report is never added to another report of the same key: the control plane keeps the
-// higher total, so a repeated, late or lower report changes nothing. (Cost is different: it arrives
-// as acknowledged increments, see CostReportService.) The totals are held in memory per
+// higher total, so a repeated, late or lower report changes nothing. (Cost totals are kept the same
+// way for each source and then added up, see CostReportService.) The totals are held in memory per
 // organization and written every flush
 // interval, so the database load follows how many totals changed, not how many reports, gateways
 // or requests there were, and a gateway's connection never waits on the database.
@@ -228,7 +221,7 @@ func (s *budgetUsageService) Stop() error {
 // HandleGatewayMessage takes a gateway's budget.usage payload: held until the next flush once
 // started, which does no database work. Before Start it writes inline, so a caller without the
 // flush worker (a test) still sees the totals written.
-func (s *budgetUsageService) HandleGatewayMessage(ctx context.Context, gatewayID string, payload json.RawMessage, _ GatewayReply) {
+func (s *budgetUsageService) HandleGatewayMessage(ctx context.Context, gatewayID string, payload json.RawMessage) {
 	log := slog.With("gatewayID", utils.SanitizeForLog(gatewayID))
 	var msg models.BudgetUsageMessage
 	if err := json.Unmarshal(payload, &msg); err != nil {

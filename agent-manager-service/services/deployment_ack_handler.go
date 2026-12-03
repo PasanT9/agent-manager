@@ -53,10 +53,8 @@ func (h *DeploymentAckHandler) RegisterMessageHandler(msgType string, handler Ga
 }
 
 // HandleMessage parses a raw WebSocket message and processes it if it's a known event type.
-// Returns true if the message was handled, false if it was unrecognized. reply answers the gateway
-// on the connection the message came from (nil: no reply possible); handlers that answer, such as
-// cost.report, use it, and it is never a broadcast.
-func (h *DeploymentAckHandler) HandleMessage(gatewayID string, data []byte, reply GatewayReply) bool {
+// Returns true if the message was handled, false if it was unrecognized.
+func (h *DeploymentAckHandler) HandleMessage(gatewayID string, data []byte) bool {
 	var msg models.GatewayMessage
 	if err := json.Unmarshal(data, &msg); err != nil {
 		slog.Warn("DeploymentAckHandler: failed to parse gateway message", "gatewayID", utils.SanitizeForLog(gatewayID), "error", utils.SanitizeForLog(err.Error()))
@@ -69,7 +67,7 @@ func (h *DeploymentAckHandler) HandleMessage(gatewayID string, data []byte, repl
 		return true
 	default:
 		if handler, ok := h.handlers[msg.Type]; ok {
-			handler.HandleGatewayMessage(context.Background(), gatewayID, msg.Payload, reply)
+			handler.HandleGatewayMessage(context.Background(), gatewayID, msg.Payload)
 			return true
 		}
 		slog.Debug("DeploymentAckHandler: unhandled message type", "gatewayID", utils.SanitizeForLog(gatewayID), "type", utils.SanitizeForLog(msg.Type))

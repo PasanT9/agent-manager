@@ -81,39 +81,31 @@ func newExchangeUsageService(now time.Time) *budgetUsageService {
 
 func newExchangeCostService(now time.Time) *costReportService {
 	gdb := db.GetDB()
-	svc := NewCostReportService(repositories.NewCostUsageRepository(gdb), repositories.NewGatewayRepo(gdb)).(*costReportService)
+	svc := NewCostReportService(repositories.NewCostUsageRepository(gdb), repositories.NewGatewayRepo(gdb), time.Hour).(*costReportService)
 	svc.now = func() time.Time { return now }
 	return svc
 }
 
-// reportCost sends a cost.report from the organization's gateway and returns the acknowledgement it
-// was answered with (nil when none was sent).
-func (o exchangeOrg) reportCost(t *testing.T, svc *costReportService, source string, seq uint64, rows ...models.ReportedCostUsage) *models.CostAck {
+// reportCost sends a cost.report from the organization's gateway. A service that was not started
+// writes it inline.
+func (o exchangeOrg) reportCost(t *testing.T, svc *costReportService, rows ...models.ReportedCostUsage) {
 	t.Helper()
 	raw := make([]json.RawMessage, len(rows))
 	for i, row := range rows {
 		b, err := json.Marshal(row)
-		require.NoError(t, err)
+		assert.NoError(t, err)
 		raw[i] = b
 	}
-	payload, err := json.Marshal(models.CostReportMessage{Source: source, Seq: seq, Rows: raw})
-	require.NoError(t, err)
-	var ack *models.CostAck
-	svc.HandleGatewayMessage(context.Background(), o.gatewayID.String(), payload, func(msg any) error {
-		out := msg.(models.GatewayOutboundMessage)
-		require.Equal(t, models.GatewayMessageCostAck, out.Type)
-		a := out.Payload.(models.CostAck)
-		ack = &a
-		return nil
-	})
-	return ack
+	payload, err := json.Marshal(models.CostReportMessage{Rows: raw})
+	assert.NoError(t, err)
+	svc.HandleGatewayMessage(context.Background(), o.gatewayID.String(), payload)
 }
 
 func (o exchangeOrg) report(t *testing.T, svc *budgetUsageService, msg models.BudgetUsageMessage) {
 	t.Helper()
 	payload, err := json.Marshal(msg)
 	require.NoError(t, err)
-	svc.HandleGatewayMessage(context.Background(), o.gatewayID.String(), payload, nil)
+	svc.HandleGatewayMessage(context.Background(), o.gatewayID.String(), payload)
 }
 
 // stored returns the budget's usage rows as the console reads them.
@@ -198,8 +190,8 @@ func TestGatewayExchange_TwoOrganizationsStayIsolated(t *testing.T) {
 		// The same usage uuid, cost key, budget name, month and source in both organizations.
 		wso2.report(t, usage, models.BudgetUsageMessage{Usages: []models.ReportedBudgetUsage{monthlyUsage("100.00", 4)}})
 		acme.report(t, usage, models.BudgetUsageMessage{Usages: []models.ReportedBudgetUsage{monthlyUsage("5.00", 0)}})
-		require.Equal(t, "applied", wso2.reportCost(t, costSvc, "src", 1, juneCost(costKey1, "42.10", 1, 0)).Status)
-		require.Equal(t, "applied", acme.reportCost(t, costSvc, "src", 1, juneCost(costKey1, "7.00", 0, 0)).Status)
+		wso2.reportCost(t, costSvc, juneCost(costKey1, "42.10", 1, 0))
+		acme.reportCost(t, costSvc, juneCost(costKey1, "7.00", 0, 0))
 
 		for org, want := range map[string]string{wso2.ouID: "100.00", acme.ouID: "5.00"} {
 			budgetID := wso2.budget.ID
@@ -265,29 +257,29 @@ func TestGatewayExchange_TwoOrganizationsStayIsolated(t *testing.T) {
 	})
 }
 
-// Two senders of one organization report increments of the same combination; resends are
-// acknowledged as duplicates and add nothing; the report is the sum; the same source id in another
-// organization never mixes in.
-func TestGatewayExchange_CostIncrementsAreAcknowledgedAndSummed(t *testing.T) {
+// Two sources of one organization report totals of the same combination; repeated and late totals
+// change nothing; the report is the sum of the sources; the same source id in another organization
+// never mixes in.
+func TestGatewayExchange_CostTotalsAreKeptPerSourceAndSummed(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, time.June, 17, 9, 0, 0, 0, time.UTC)
 	wso2, acme := newExchangeOrg(t), newExchangeOrg(t)
 	svc := newExchangeCostService(now)
-	const srcA, srcB = "3f2b8c1e-9d4a-4e0b-8a57-6c1d2e3f4a5b", "9a1c7d20-55e4-4b0f-b3c1-0d6e8f2a7b41"
-	row := func(cost string, missing int64) models.ReportedCostUsage { return juneCost(costKey1, cost, missing, 0) }
+	row := func(source, cost string, missing int64) models.ReportedCostUsage {
+		return fromSource(source, juneCost(costKey1, cost, missing, 0))
+	}
 
-	assert.Equal(t, &models.CostAck{Source: srcA, Seq: 1, Status: "applied", Applied: 1}, wso2.reportCost(t, svc, srcA, 1, row("10.00", 1)))
-	assert.Equal(t, &models.CostAck{Source: srcB, Seq: 1, Status: "applied", Applied: 1}, wso2.reportCost(t, svc, srcB, 1, row("4.50", 2)))
-	assert.Equal(t, &models.CostAck{Source: srcA, Seq: 2, Status: "applied", Applied: 2, Skipped: 1}, wso2.reportCost(t, svc, srcA, 2, row("2.00", 0), row("1.00", 0), row("-1", 0)))
-	assert.Equal(t, &models.CostAck{Source: srcA, Seq: 2, Status: "duplicate"}, wso2.reportCost(t, svc, srcA, 2, row("2.00", 0), row("1.00", 0)), "the ack was lost: the resend adds nothing")
-	assert.Equal(t, &models.CostAck{Source: srcA, Seq: 1, Status: "duplicate"}, wso2.reportCost(t, svc, srcA, 1, row("10.00", 1)))
-	assert.Equal(t, &models.CostAck{Source: srcA, Seq: 1, Status: "applied", Applied: 1}, acme.reportCost(t, svc, srcA, 1, row("3.00", 0)), "same source id, another organization")
+	wso2.reportCost(t, svc, row(costSrc, "10.00", 1))
+	wso2.reportCost(t, svc, row(costSrc2, "4.50", 2))
+	wso2.reportCost(t, svc, row(costSrc, "13.00", 1), row(costSrc, "-1", 0))
+	wso2.reportCost(t, svc, row(costSrc, "13.00", 1)) // repeated, as after a reconnect
+	wso2.reportCost(t, svc, row(costSrc, "10.00", 1)) // late
+	acme.reportCost(t, svc, row(costSrc, "3.00", 0))  // same source id, another organization
 
 	costs := repositories.NewCostUsageRepository(db.GetDB())
 	rows, err := costs.Since(ctx, wso2.ouID, time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
-	require.Len(t, rows, 1, "one row per combination, whatever the senders")
-	assert.Equal(t, "17.5", rows[0].Cost)
+	require.Len(t, rows, 2, "one row per source")
 
 	costSvc := NewCostService(costs).(*costService)
 	costSvc.now = func() time.Time { return now }
@@ -302,29 +294,29 @@ func TestGatewayExchange_CostIncrementsAreAcknowledgedAndSummed(t *testing.T) {
 	assert.Equal(t, "3.00", other.CostByGroup[0].Cost)
 }
 
-// A database that fails sends no acknowledgement and changes nothing; the same batch sent again
-// afterwards is applied once.
-func TestGatewayExchange_AFailedCommitSendsNoAckAndTheRetryAppliesOnce(t *testing.T) {
+// A total the database could not take is held and written by a later flush, though the gateway
+// does not send it again.
+func TestGatewayExchange_AFailedCostWriteIsWrittenLater(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, time.June, 17, 9, 0, 0, 0, time.UTC)
 	org := newExchangeOrg(t)
 	gdb := db.GetDB()
 	svc := newExchangeCostService(now)
-	require.NotNil(t, org.reportCost(t, svc, "s", 1, juneCost(costKey1, "1.00", 0, 0)))
+	org.reportCost(t, svc, juneCost(costKey1, "1.00", 0, 0))
+	stored := func() string {
+		var cost string
+		require.NoError(t, gdb.Raw(`SELECT cost FROM cost_usages WHERE ou_id = ?`, org.ouID).Scan(&cost).Error)
+		return cost
+	}
 
 	// A connection-level failure: the context is already cancelled.
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	payload := json.RawMessage(`{"source":"s","seq":2,"rows":[{"month":"2026-06-01","costKey":"` + costKey1 + `","llmProvider":"openai","cost":"5","missingPriceRequests":0,"usageUnavailableRequests":0}]}`)
-	var replies int
-	svc.HandleGatewayMessage(canceled, org.gatewayID.String(), payload, func(any) error { replies++; return nil })
-	assert.Zero(t, replies, "no ack when the commit did not happen")
-	var cost string
-	require.NoError(t, gdb.Raw(`SELECT cost FROM cost_usages WHERE ou_id = ?`, org.ouID).Scan(&cost).Error)
-	assert.Equal(t, "1", cost)
+	svc.HandleGatewayMessage(canceled, org.gatewayID.String(), json.RawMessage(
+		`{"rows":[{"source":"`+costSrc+`","month":"2026-06-01","costKey":"`+costKey1+`","llmProvider":"openai","cost":"5","missingPriceRequests":0,"usageUnavailableRequests":0}]}`))
+	assert.Equal(t, "1", stored())
 
-	svc.HandleGatewayMessage(ctx, org.gatewayID.String(), payload, func(any) error { replies++; return nil })
-	assert.Equal(t, 1, replies)
-	require.NoError(t, gdb.Raw(`SELECT cost FROM cost_usages WHERE ou_id = ?`, org.ouID).Scan(&cost).Error)
-	assert.Equal(t, "6", cost)
+	svc.writePending(ctx)
+
+	assert.Equal(t, "5", stored())
 }

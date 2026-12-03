@@ -22,7 +22,7 @@ const GatewayMessageBudgetUsage = "budget.usage"
 
 // BudgetUsageMessage is the payload of a budget.usage message: totals, not increments. Every
 // gateway sharing a spend tracker reports the same totals, and a gateway sends all of them again
-// when it connects. Cost is not part of it: it arrives as acknowledged increments (cost.report).
+// when it connects. Cost is not part of it: it has its own message (cost.report).
 type BudgetUsageMessage struct {
 	Usages []ReportedBudgetUsage `json:"usages"`
 }
@@ -38,10 +38,11 @@ type ReportedBudgetUsage struct {
 	UnpricedRequests int64             `json:"unpricedRequests"`
 }
 
-// ReportedCostUsage is what one combination of values cost in one month since the previous
-// acknowledged batch of its source (an increment, not a total), as a gateway reports it. Month is
-// a date, YYYY-MM-DD; Cost a canonical decimal string in USD.
+// ReportedCostUsage is the running total one source counted for one combination of values in one
+// month, as a gateway reports it. Source tells it apart from the totals others count for the same
+// values. Month is a date, YYYY-MM-DD; Cost a canonical decimal string in USD.
 type ReportedCostUsage struct {
+	Source                   string `json:"source"`
 	Month                    string `json:"month"`
 	CostKey                  string `json:"costKey"`
 	Project                  string `json:"project"`

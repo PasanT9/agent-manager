@@ -17,8 +17,6 @@
 package websocket
 
 import (
-	"encoding/json"
-	"fmt"
 	"sync"
 	"time"
 
@@ -92,18 +90,6 @@ func (c *Connection) Send(message []byte) error {
 	}
 
 	return c.Transport.Send(message)
-}
-
-// SendJSON sends msg, as JSON, to the gateway on this connection only. It is how a message handler
-// answers the gateway that sent a message: it uses the same write path as events (one writer at a
-// time, a bounded write timeout), and returns ErrConnectionClosed, never panics, when the connection
-// is closed.
-func (c *Connection) SendJSON(msg any) error {
-	b, err := json.Marshal(msg)
-	if err != nil {
-		return fmt.Errorf("failed to encode a reply: %w", err)
-	}
-	return c.Send(b)
 }
 
 // Close terminates the connection gracefully with a close code and reason.

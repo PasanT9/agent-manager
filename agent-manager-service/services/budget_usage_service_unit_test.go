@@ -117,7 +117,7 @@ func (f *usageFixture) send(t *testing.T, gw *models.Gateway, msg models.BudgetU
 	t.Helper()
 	payload, err := json.Marshal(msg)
 	require.NoError(t, err)
-	f.svc.HandleGatewayMessage(context.Background(), gw.UUID.String(), payload, nil)
+	f.svc.HandleGatewayMessage(context.Background(), gw.UUID.String(), payload)
 }
 
 func monthlyUsage(spent string, unpriced int64) models.ReportedBudgetUsage {
@@ -191,8 +191,8 @@ func TestBudgetUsageService_InvalidRowsAreSkippedAndTheRestApplied(t *testing.T)
 func TestBudgetUsageService_AMalformedPayloadOrUnknownGatewayWritesNothing(t *testing.T) {
 	f := newUsageFixture(t)
 
-	f.svc.HandleGatewayMessage(context.Background(), usageGatewayWSO2.UUID.String(), json.RawMessage(`{"usages": "many"}`), nil)
-	f.svc.HandleGatewayMessage(context.Background(), uuid.NewString(), json.RawMessage(`{"usages": []}`), nil)
+	f.svc.HandleGatewayMessage(context.Background(), usageGatewayWSO2.UUID.String(), json.RawMessage(`{"usages": "many"}`))
+	f.svc.HandleGatewayMessage(context.Background(), uuid.NewString(), json.RawMessage(`{"usages": []}`))
 
 	assert.Empty(t, f.usageLog)
 }
