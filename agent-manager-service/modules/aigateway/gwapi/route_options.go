@@ -110,6 +110,10 @@ var routeOptions = map[string][]modkit.RouteOption{
 	"PUT /agents/{agentName}/model-configs/{configId}/api-keys/{keyName}":    {modkit.Audit("api-keys.rotate"), modkit.AuditFailClosed()},
 	"PUT /llm-proxies/{proxyId}/api-keys/{keyName}":                          {modkit.Audit("api-keys.rotate"), modkit.AuditFailClosed()},
 	"PUT /llm-proxies/{proxyId}":                                             {modkit.Audit("llm-proxies.update")},
+	"POST /budgets/import":                                                   {modkit.Audit("budgets.import")},
+	"PUT /budgets/{budgetName}":                                              {modkit.Audit("budgets.update"), modkit.Emits(gwaudit.BudgetUpdated)},
+	"POST /budgets":                                                          {modkit.Audit("budgets.create"), modkit.Emits(gwaudit.BudgetCreated)},
+	"DELETE /budgets/{budgetName}":                                           {modkit.Audit("budgets.delete"), modkit.Emits(gwaudit.BudgetDeleted)},
 }
 
 // syncWindow bounds how often a polled route is recorded per caller. Gateways
@@ -127,4 +131,5 @@ var internalRouteOptions = map[string][]modkit.RouteOption{
 	"POST /deployments/fetch-batch":       {modkit.Audit("deployments.sync")},
 	"POST /artifacts/exists":              {modkit.Audit("artifacts.check-exists")},
 	"POST /gateways/{gatewayId}/manifest": {modkit.Audit("gateways.push-manifest")},
+	"POST /gateways/{gatewayId}/pricing":  {modkit.Audit("gateways.push-pricing")},
 }
