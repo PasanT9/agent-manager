@@ -633,7 +633,7 @@ func (s *budgetService) Usage(ctx context.Context, ouID, name string, limit, off
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.usageRepo.ForBudget(ctx, b.ID)
+	rows, err := s.usageRepo.ForBudget(ctx, b.OrgID, b.ID)
 	if err != nil {
 		return nil, err
 	}

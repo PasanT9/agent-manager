@@ -471,9 +471,10 @@ func (s *BudgetWarningService) dropPastPeriods(ctx context.Context, rows []gwmod
 	log *slog.Logger,
 ) {
 	latest := map[uuid.UUID]time.Time{}
+	orgOf := map[uuid.UUID]string{}
 	for _, r := range rows {
 		if r.PeriodStart.After(latest[r.BudgetID]) {
-			latest[r.BudgetID] = r.PeriodStart
+			latest[r.BudgetID], orgOf[r.BudgetID] = r.PeriodStart, r.OUID
 		}
 	}
 	for budgetID, start := range latest {
@@ -483,7 +484,7 @@ func (s *BudgetWarningService) dropPastPeriods(ctx context.Context, rows []gwmod
 		if done {
 			continue
 		}
-		deleted, err := s.usage.DeletePeriodsBefore(ctx, budgetID, start)
+		deleted, err := s.usage.DeletePeriodsBefore(ctx, orgOf[budgetID], budgetID, start)
 		if err != nil {
 			log.Error("Failed to delete a budget's past periods", "budgetId", budgetID, "error", err)
 			continue
