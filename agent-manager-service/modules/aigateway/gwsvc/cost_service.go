@@ -30,8 +30,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -44,12 +42,11 @@ import (
 )
 
 // AI cost stats: gateways with [ai_cost_management.tracking] on count what every LLM
-// request cost and report running totals in cost.report messages. A row is the total one
-// source counted for one combination of project, agent, API key, user, LLM provider and
-// model in one month, kept for 3 months. As with budget spend, the higher total of each
-// source is kept, so a repeated, late or lower row changes nothing and nothing is
-// acknowledged; gateways send what changed, and all their totals when they connect. What a
-// combination cost is the sum over its sources.
+// request cost and report running totals in cost.report messages. A row is the total for one
+// combination of project, agent, API key, user, LLM provider and model in one month, kept for
+// 3 months. As with budget spend, the higher total is kept, so a repeated, late or lower row
+// changes nothing and nothing is acknowledged; gateways send what changed, and all their
+// totals when they connect.
 //
 // The totals are held in memory per organization until the next write, so a gateway's
 // connection never waits on the database, and what the database could not take is written
@@ -76,18 +73,14 @@ var costGroupTypes = []string{costByOrganization, costByProject, costByAgent, co
 const GatewayMessageCostReport = "cost.report"
 
 const (
-	// maxCostSourceLen is the most characters the source of a cost row may have.
-	maxCostSourceLen = 64
 	// maxCostReportRows is the most rows one cost.report may carry.
 	maxCostReportRows = 500
 	// costWriteTimeout bounds one write of an organization's cost totals.
 	costWriteTimeout = 30 * time.Second
 )
 
-// GatewayCostUsage is the total one source counted for one combination of values in one
-// month.
+// GatewayCostUsage is the total for one combination of values in one month.
 type GatewayCostUsage struct {
-	Source                   string `json:"source"`
 	Month                    string `json:"month"`
 	CostKey                  string `json:"costKey"`
 	Project                  string `json:"project"`
@@ -137,11 +130,10 @@ type costService struct {
 	keptFrom map[string]time.Time
 }
 
-// costRowID names one source's total for one combination of values in one month.
+// costRowID names the total for one combination of values in one month.
 type costRowID struct {
-	month  time.Time
-	key    uuid.UUID
-	source string
+	month time.Time
+	key   uuid.UUID
 }
 
 type heldCosts map[costRowID]gwmodels.CostUsage
@@ -196,7 +188,7 @@ func (s *costService) hold(ouID string, rows []gwmodels.CostUsage) {
 		s.pending[ouID] = p
 	}
 	for _, row := range rows {
-		id := costRowID{row.Month, row.CostKey, row.Source}
+		id := costRowID{row.Month, row.CostKey}
 		if old, seen := p[id]; seen {
 			row, _ = gwrepo.HigherCost(old, row)
 		}
@@ -237,16 +229,6 @@ func (s *costService) write(ctx context.Context, ouID string, rows []gwmodels.Co
 		return
 	}
 	s.dropOldMonths(ctx, ouID, costFirstMonth(s.now()))
-}
-
-// printable reports whether s has only printable characters.
-func printable(s string) bool {
-	for _, r := range s {
-		if !unicode.IsPrint(r) {
-			return false
-		}
-	}
-	return true
 }
 
 // parseCostRow reads one wire row: counters must be non-negative integers, then the
@@ -303,21 +285,6 @@ func (s *costService) dropOldMonths(ctx context.Context, ouID string, first time
 	}
 }
 
-// checkCostSource validates the source of a cost row: 1 to 64 printable characters.
-func checkCostSource(source string) error {
-	switch {
-	case source == "":
-		return errors.New("source is missing")
-	case gwutil.HasUnstorableText(source):
-		return errors.New("source has a NUL or invalid UTF-8")
-	case utf8.RuneCountInString(source) > maxCostSourceLen:
-		return fmt.Errorf("source is longer than %d characters", maxCostSourceLen)
-	case !printable(source):
-		return errors.New("source has a character that is not printable")
-	}
-	return nil
-}
-
 // costRow maps a gateway's report row onto its row.
 func costRow(ouID string, c GatewayCostUsage) (gwmodels.CostUsage, error) {
 	month, err := time.Parse(time.DateOnly, c.Month)
@@ -327,9 +294,6 @@ func costRow(ouID string, c GatewayCostUsage) (gwmodels.CostUsage, error) {
 	key, err := uuid.Parse(c.CostKey)
 	if err != nil {
 		return gwmodels.CostUsage{}, fmt.Errorf("costKey: %w", err)
-	}
-	if err := checkCostSource(c.Source); err != nil {
-		return gwmodels.CostUsage{}, err
 	}
 	if strings.TrimSpace(c.LLMProvider) == "" {
 		return gwmodels.CostUsage{}, fmt.Errorf("llmProvider is empty")
@@ -354,7 +318,7 @@ func costRow(ouID string, c GatewayCostUsage) (gwmodels.CostUsage, error) {
 		}
 	}
 	return gwmodels.CostUsage{
-		OUID: ouID, Month: monthOf(month), CostKey: key, Source: c.Source, Dimensions: dims, Cost: c.Cost,
+		OUID: ouID, Month: monthOf(month), CostKey: key, Dimensions: dims, Cost: c.Cost,
 		MissingPriceRequests: c.MissingPriceRequests, UsageUnavailableRequests: c.UsageUnavailableRequests,
 	}, nil
 }
