@@ -556,9 +556,10 @@ func (s *budgetUsageService) writeUsages(ctx context.Context, ouID string, usage
 // next one starts. A failure is tried again with the budget's next write.
 func (s *budgetUsageService) dropPastPeriods(ctx context.Context, rows []models.BudgetUsage, log *slog.Logger) {
 	latest := map[uuid.UUID]time.Time{}
+	orgOf := map[uuid.UUID]string{}
 	for _, r := range rows {
 		if r.PeriodStart.After(latest[r.BudgetID]) {
-			latest[r.BudgetID] = r.PeriodStart
+			latest[r.BudgetID], orgOf[r.BudgetID] = r.PeriodStart, r.OUID
 		}
 	}
 	for budgetID, start := range latest {
@@ -568,7 +569,7 @@ func (s *budgetUsageService) dropPastPeriods(ctx context.Context, rows []models.
 		if done {
 			continue
 		}
-		deleted, err := s.usageRepo.DeletePeriodsBefore(ctx, budgetID, start)
+		deleted, err := s.usageRepo.DeletePeriodsBefore(ctx, orgOf[budgetID], budgetID, start)
 		if err != nil {
 			log.Error("Failed to delete a budget's past periods", "budgetId", budgetID, "error", err)
 			continue
