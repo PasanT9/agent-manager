@@ -28,6 +28,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -42,11 +44,12 @@ import (
 const costWriteTimeout = 30 * time.Second
 
 // CostReportService keeps the cost totals gateways report (cost.report). A row is the running
-// total for one combination of values in one month. As BudgetUsageService does with spend, the
-// control plane keeps the higher total, so a repeated, late or lower row changes nothing and
-// nothing is acknowledged. Gateways send what changed, and all their totals when they connect. The
-// totals are held in memory per organization and written every flush interval, so a gateway's
-// connection never waits on the database, and what the database could not take is written later.
+// total one source counted for one combination of values in one month. As BudgetUsageService does
+// with spend, the control plane keeps the higher total of each source, so a repeated, late or
+// lower row changes nothing and nothing is acknowledged; what a combination cost is the sum over
+// its sources. Gateways send what changed, and all their totals when they connect. The totals are
+// held in memory per organization and written every flush interval, so a gateway's connection
+// never waits on the database, and what the database could not take is written later.
 type CostReportService interface {
 	GatewayMessageHandler
 	// Start writes the held totals every flush interval until ctx ends or Stop is called.
@@ -55,10 +58,11 @@ type CostReportService interface {
 	Stop() error
 }
 
-// costRowID names the total for one combination of values in one month.
+// costRowID names one source's total for one combination of values in one month.
 type costRowID struct {
-	month time.Time
-	key   uuid.UUID
+	month  time.Time
+	key    uuid.UUID
+	source string
 }
 
 // heldCosts are an organization's totals waiting to be written: the highest reported for each.
@@ -202,7 +206,7 @@ func (s *costReportService) validate(ouID string, raw []json.RawMessage, log *sl
 // mergeCost puts a total into m, keeping the higher cost and the higher counts when its row is
 // there already.
 func mergeCost(m heldCosts, row models.CostUsage) {
-	id := costRowID{row.Month, row.CostKey}
+	id := costRowID{row.Month, row.CostKey, row.Source}
 	if old, seen := m[id]; seen {
 		if !decimalGreater(row.Cost, old.Cost) {
 			row.Cost = old.Cost
@@ -273,6 +277,24 @@ func (s *costReportService) write(ctx context.Context, ouID string, held heldCos
 	s.dropOldMonths(ctx, ouID, costFirstMonth(s.now()), log)
 }
 
+// checkCostSource validates the source of a cost row: 1 to 64 printable characters, no NUL.
+func checkCostSource(source string) error {
+	switch {
+	case source == "":
+		return errors.New("source is missing")
+	case utf8.RuneCountInString(source) > models.MaxCostSourceLen:
+		return fmt.Errorf("source is longer than %d characters", models.MaxCostSourceLen)
+	case utils.HasUnstorableText(source):
+		return errors.New("source has a NUL or invalid UTF-8")
+	}
+	for _, r := range source {
+		if !unicode.IsPrint(r) {
+			return errors.New("source has a character that is not printable")
+		}
+	}
+	return nil
+}
+
 // costRow validates one reported cost total.
 func costRow(ouID string, c models.ReportedCostUsage) (models.CostUsage, error) {
 	month, err := time.Parse(time.DateOnly, c.Month)
@@ -282,6 +304,9 @@ func costRow(ouID string, c models.ReportedCostUsage) (models.CostUsage, error) 
 	key, err := uuid.Parse(c.CostKey)
 	if err != nil {
 		return models.CostUsage{}, errors.New("costKey: not a UUID")
+	}
+	if err := checkCostSource(c.Source); err != nil {
+		return models.CostUsage{}, err
 	}
 	dims := models.CostDimensions{}
 	for _, f := range []struct{ name, value string }{
@@ -309,7 +334,7 @@ func costRow(ouID string, c models.ReportedCostUsage) (models.CostUsage, error) 
 		return models.CostUsage{}, fmt.Errorf("cost: %w", err)
 	}
 	return models.CostUsage{
-		OUID: ouID, Month: monthOf(month), CostKey: key,
+		OUID: ouID, Month: monthOf(month), CostKey: key, Source: c.Source,
 		Dimensions: dims, Cost: c.Cost,
 		MissingPriceRequests: c.MissingPriceRequests, UsageUnavailableRequests: c.UsageUnavailableRequests,
 	}, nil

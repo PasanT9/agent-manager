@@ -63,10 +63,11 @@ type GatewayMessageHandler interface {
 // BudgetUsageService keeps the spend totals gateways report. Gateways report running totals,
 // event-driven and in full when they connect. Spend totals are shared by every gateway on one spend
 // tracker. A report is never added to another report of the same key: the control plane keeps the
-// higher total, so a repeated, late or lower report changes nothing. The totals are held in memory
-// per organization and written every flush interval, so the database load follows how many totals
-// changed, not how many reports, gateways or requests there were, and a gateway's connection never
-// waits on the database.
+// higher total, so a repeated, late or lower report changes nothing. (Cost totals are kept the same
+// way for each source and then added up, see CostReportService.) The totals are held in memory per
+// organization and written every flush
+// interval, so the database load follows how many totals changed, not how many reports, gateways
+// or requests there were, and a gateway's connection never waits on the database.
 type BudgetUsageService interface {
 	GatewayMessageHandler
 	// Start writes the held totals every flush interval until ctx ends or Stop is called.
@@ -142,6 +143,7 @@ type usageKey struct {
 	budget string
 	usage  uuid.UUID
 	period time.Time
+	source string
 }
 
 // pendingBudgetUsage is a validated reported total; the row's BudgetID is set when the budget
@@ -281,7 +283,7 @@ func (s *budgetUsageService) validate(ouID string, msg models.BudgetUsageMessage
 			s.logSkipped(log, "Invalid budget usage ignored", "budget", keyForLog(a.Budget), "reason", err.Error())
 			continue
 		}
-		mergeUsage(held.usages, usageKey{a.Budget, row.BudgetUsageID, row.PeriodStart}, pendingBudgetUsage{budget: a.Budget, row: row})
+		mergeUsage(held.usages, usageKey{a.Budget, row.BudgetUsageID, row.PeriodStart, row.Source}, pendingBudgetUsage{budget: a.Budget, row: row})
 	}
 	return held
 }
@@ -305,12 +307,19 @@ func usageRow(ouID string, a models.ReportedBudgetUsage) (models.BudgetUsage, er
 	if err := checkAmount(a.Spent, a.UnpricedRequests); err != nil {
 		return models.BudgetUsage{}, fmt.Errorf("spent: %w", err)
 	}
+	// A source is optional: a gateway that does not report one is stored as the source "-".
+	source := a.Source
+	if source == "" {
+		source = models.BudgetUsageNoSource
+	} else if err := checkCostSource(source); err != nil {
+		return models.BudgetUsage{}, err
+	}
 	usage, err := usageValues(a.Usage)
 	if err != nil {
 		return models.BudgetUsage{}, err
 	}
 	return models.BudgetUsage{
-		BudgetUsageID: usageID, OUID: ouID, Usage: usage, PeriodStart: periodStart.UTC(),
+		BudgetUsageID: usageID, OUID: ouID, Source: source, Usage: usage, PeriodStart: periodStart.UTC(),
 		Spent: a.Spent, UnpricedRequests: a.UnpricedRequests,
 	}, nil
 }
@@ -544,7 +553,7 @@ func (s *budgetUsageService) writeUsages(ctx context.Context, ouID string, usage
 		log.Error("Failed to record budget usage", "usages", len(left))
 		held := make(map[usageKey]pendingBudgetUsage, len(left))
 		for _, u := range left {
-			held[usageKey{u.budget, u.row.BudgetUsageID, u.row.PeriodStart}] = u
+			held[usageKey{u.budget, u.row.BudgetUsageID, u.row.PeriodStart, u.row.Source}] = u
 		}
 		return held
 	}
