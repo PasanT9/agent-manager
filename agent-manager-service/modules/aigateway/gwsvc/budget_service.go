@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"math/big"
 	"reflect"
 	"regexp"
@@ -585,7 +584,7 @@ func (s *budgetService) responses(ctx context.Context, ouID string, budgets []*g
 			spent.Add(spent, rowSpent)
 			unpriced += rowUnpriced
 		}
-		current := gwspec.NewBudgetCurrentPeriod(start.Format(time.DateOnly), usdString(spent), int32(min(unpriced, math.MaxInt32)))
+		current := gwspec.NewBudgetCurrentPeriod(start.Format(time.DateOnly), usdString(spent), unpriced)
 		out[i].Status.CurrentPeriod = current
 	}
 	return out, nil
