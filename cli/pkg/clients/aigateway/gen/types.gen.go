@@ -259,13 +259,13 @@ func (e AgentModelConfigDocumentKind) Valid() bool {
 
 // Defines values for BudgetApiVersion.
 const (
-	GatewayApiPlatformChoreolabsComv1 BudgetApiVersion = "gateway.api-platform.choreolabs.com/v1"
+	BudgetApiVersionAiControlPlaneChoreolabsComv1 BudgetApiVersion = "ai-control-plane.choreolabs.com/v1"
 )
 
 // Valid indicates whether the value is a known member of the BudgetApiVersion enum.
 func (e BudgetApiVersion) Valid() bool {
 	switch e {
-	case GatewayApiPlatformChoreolabsComv1:
+	case BudgetApiVersionAiControlPlaneChoreolabsComv1:
 		return true
 	default:
 		return false
@@ -1910,7 +1910,7 @@ type BudgetListResponse struct {
 
 // BudgetMetadata defines model for BudgetMetadata.
 type BudgetMetadata struct {
-	// Annotations gateway.api-platform.choreolabs.com/org-id is the handle of the organization that owns the budget: it must be the caller's organization, and is added when left out, so every returned budget has it. A budget belongs to the organization; to limit a project, list a project filter. gateway.api-platform.choreolabs.com/budget-key is the key gateways count the budget's spend under: made when the budget is created (its name cut to 55 characters, a dash and 8 hex characters) and returned on every budget; it never changes. A create request may carry its own, 1-64 characters of letters, digits, '.', '_' or '-' that no other budget of the organization has; an update may carry only the budget's own. Other annotations are ignored.
+	// Annotations ai-control-plane.choreolabs.com/org-id is the handle of the organization that owns the budget: it must be the caller's organization, and is added when left out, so every returned budget has it. A budget belongs to the organization; to limit a project, list a project filter. Other annotations are ignored.
 	Annotations *map[string]string `json:"annotations,omitempty"`
 
 	// Labels One-word labels to organize and find budgets: each 1-63 characters of letters, digits, '.', '_' or '-', starting and ending with a letter or digit (no spaces); no repeats. Can change. Not sent to gateways.
@@ -1932,6 +1932,9 @@ type BudgetServerStatus struct {
 
 // BudgetSpec defines model for BudgetSpec.
 type BudgetSpec struct {
+	// BudgetKey What gateways count the budget's spend under. Made when the budget is created (its name cut to 55 characters, a dash and 8 hex characters) and returned on every budget; it never changes. A create request may carry its own, 1-64 characters of letters, digits, '.', '_' or '-' that no other budget of the organization has; an update may carry only the budget's own.
+	BudgetKey *string `json:"budgetKey,omitempty"`
+
 	// Description Control plane only; not sent to gateways
 	Description *string `json:"description,omitempty"`
 

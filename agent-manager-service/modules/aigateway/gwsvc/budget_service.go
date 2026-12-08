@@ -46,17 +46,18 @@ import (
 
 // AnnotationOrgID names the organization that owns a budget, by handle. Every budget
 // carries it; one sent without it gets the caller's organization.
-const AnnotationOrgID = "gateway.api-platform.choreolabs.com/org-id"
+const AnnotationOrgID = "ai-control-plane.choreolabs.com/org-id"
 
-// AnnotationBudgetKey is a budget's key: what gateways count its spend under. The control
-// plane makes it when the budget is created and never changes it; a create request may
-// carry its own.
-const AnnotationBudgetKey = "gateway.api-platform.choreolabs.com/budget-key"
+// The same annotation on a gateway's Budget.
+const GatewayAnnotationOrgID = "gateway.choreolabs.com/org-id"
 
-// The fields of the annotation errors, as paths from the document root.
+// The fields of the errors about the organization and the budget's key, as paths from the
+// document root. A budget's key, what gateways count its spend under, is spec.budgetKey: the
+// control plane makes it when the budget is created and never changes it; a create request
+// may carry its own.
 const (
 	fieldOrgID     = "metadata.annotations." + AnnotationOrgID
-	fieldBudgetKey = "metadata.annotations." + AnnotationBudgetKey
+	fieldBudgetKey = "spec.budgetKey"
 )
 
 // Budget field values and limits.
@@ -244,25 +245,20 @@ func NewBudgetService(
 	}
 }
 
-// BuildBudgetKind wraps a stored budget in the Budget kind, with the org-id annotation
-// naming its organization (orgName, its handle) and the budget-key annotation (key, as
-// stored). For a gateway it leaves out what gateways never get: displayName, description
-// and warnings.
-func BuildBudgetKind(name, key, orgName string, cfg gwmodels.BudgetConfig, forGateway bool) gwmodels.BudgetKind {
-	if forGateway {
-		cfg.DisplayName, cfg.Description, cfg.Warnings = "", nil, nil
-	}
+// BuildGatewayBudget turns a stored budget into a gateway's Budget kind, with the org-id
+// annotation naming its organization (orgName, its handle) and spec.budgetKey (key, as
+// stored).
+func BuildGatewayBudget(name, key, orgName string, cfg gwmodels.BudgetConfig) gwmodels.GatewayBudget {
 	metadata := gwmodels.BudgetKindMetadata{Name: name}
 	if orgName != "" {
-		metadata.Annotations = map[string]string{AnnotationOrgID: orgName}
+		metadata.Annotations = map[string]string{GatewayAnnotationOrgID: orgName}
 	}
-	if key != "" {
-		if metadata.Annotations == nil {
-			metadata.Annotations = map[string]string{}
-		}
-		metadata.Annotations[AnnotationBudgetKey] = key
+	return gwmodels.GatewayBudget{
+		APIVersion: gwmodels.GatewayBudgetAPIVersion, Kind: gwmodels.KindBudget, Metadata: metadata,
+		Spec: gwmodels.GatewayBudgetSpec{
+			BudgetKey: key, Status: cfg.Status, Limit: cfg.Limit, Filters: cfg.Filters, Exemptions: cfg.Exemptions,
+		},
 	}
-	return gwmodels.BudgetKind{APIVersion: budgetAPIVersion, Kind: gwmodels.KindBudget, Metadata: metadata, Spec: cfg}
 }
 
 // budgetRequest is a new budget's fields: from a Budget kind (Create, Update) or a CSV
@@ -271,7 +267,7 @@ type budgetRequest struct {
 	Name string
 	// OrgId is the org-id annotation: nil when left out, filled in with the path's.
 	OrgId       *string
-	Key         *string // the budget-key annotation: nil when left out, made by the repository
+	Key         *string // spec.budgetKey: nil when left out, made by the repository
 	DisplayName *string
 	Description *string
 	Status      *string
@@ -302,8 +298,8 @@ type budgetUpdateLimit struct {
 }
 
 // budgetFromKind reads a Budget kind sent to the API; its org-id annotation, if given, must
-// name the caller's organization, and its budget-key annotation, if given, must be a valid
-// key; other annotations are ignored.
+// name the caller's organization, and its spec.budgetKey, if given, must be a valid key;
+// other annotations are ignored.
 func budgetFromKind(kind gwspec.Budget) (budgetRequest, error) {
 	if kind.ApiVersion != budgetAPIVersion {
 		return budgetRequest{}, invalidBudget("apiVersion", msgBudget)
@@ -317,6 +313,12 @@ func budgetFromKind(kind gwspec.Budget) (budgetRequest, error) {
 		Filters: kind.Spec.Filters, Exemptions: kind.Spec.Exemptions, Warnings: kind.Spec.Warnings,
 	}
 	req.Labels = kind.Metadata.Labels
+	if key := kind.Spec.BudgetKey; key != nil {
+		if !budgetKeyPattern.MatchString(*key) {
+			return budgetRequest{}, invalidBudget(fieldBudgetKey, msgKey)
+		}
+		req.Key = key
+	}
 	if kind.Metadata.Annotations != nil {
 		if org, ok := (*kind.Metadata.Annotations)[AnnotationOrgID]; ok {
 			org = strings.TrimSpace(org)
@@ -324,12 +326,6 @@ func budgetFromKind(kind gwspec.Budget) (budgetRequest, error) {
 				return budgetRequest{}, invalidBudget(fieldOrgID, msgOrg)
 			}
 			req.OrgId = &org
-		}
-		if key, ok := (*kind.Metadata.Annotations)[AnnotationBudgetKey]; ok {
-			if !budgetKeyPattern.MatchString(key) {
-				return budgetRequest{}, invalidBudget(fieldBudgetKey, msgKey)
-			}
-			req.Key = &key
 		}
 	}
 	return req, nil
@@ -418,7 +414,7 @@ func sameOrg(sent *string, orgName string) error {
 	return invalidBudget(fieldOrgID, msgOrg)
 }
 
-// sameKey checks a budget's budget-key annotation, when sent on update, is the budget's own:
+// sameKey checks a budget's spec.budgetKey, when sent on update, is the budget's own:
 // the key never changes. Left out, there is nothing to check.
 func sameKey(sent *string, stored string) error {
 	if sent == nil || *sent == stored {
@@ -1478,7 +1474,7 @@ func (s *budgetService) checkAgent(ctx context.Context, ouID, project, name, fie
 }
 
 // BudgetAsKind is a stored budget as the API returns it: the Budget kind, with the org-id
-// and budget-key annotations and the server's fields in status.
+// annotation, spec.budgetKey and the server's fields in status.
 func BudgetAsKind(b *gwmodels.Budget) *gwspec.Budget {
 	c := b.Configuration
 	filters := make([]gwspec.BudgetFilter, 0, len(c.Filters))
@@ -1508,7 +1504,7 @@ func BudgetAsKind(b *gwmodels.Budget) *gwspec.Budget {
 		annotations[AnnotationOrgID] = b.OrgName
 	}
 	if b.Key != "" {
-		annotations[AnnotationBudgetKey] = b.Key
+		budgetSpec.BudgetKey = &b.Key
 	}
 	if len(annotations) > 0 {
 		metadata.Annotations = &annotations

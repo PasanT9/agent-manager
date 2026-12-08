@@ -62,7 +62,7 @@ func NewBudgetGateways(
 // gatewayPayload is the budget as gateways get it.
 func gatewayPayload(b *gwmodels.Budget) gwmodels.BudgetGatewayPayload {
 	return gwmodels.BudgetGatewayPayload{
-		BudgetID: b.ID.String(), UpdatedAt: b.UpdatedAt.UTC(), Budget: BuildBudgetKind(b.Name, b.Key, b.OrgName, b.Configuration, true),
+		BudgetID: b.ID.String(), UpdatedAt: b.UpdatedAt.UTC(), Budget: BuildGatewayBudget(b.Name, b.Key, b.OrgName, b.Configuration),
 	}
 }
 

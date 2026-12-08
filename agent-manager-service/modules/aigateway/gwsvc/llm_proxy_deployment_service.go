@@ -622,7 +622,7 @@ func (s *LLMProxyDeploymentService) generateLLMProxyDeploymentYAML(proxy *gwmode
 // matches consumers by. Every LLM proxy with a project is stamped with its project's handle when it is rendered.
 const (
 	AnnotationProjectID = "gateway.api-platform.wso2.com/project-id"
-	AnnotationAgentID   = "gateway.api-platform.choreolabs.com/agent-id"
+	AnnotationAgentID   = "gateway.choreolabs.com/agent-id"
 )
 
 // ProjectNamer returns the handle of an organization's project, the name the gateway's budget policy matches
