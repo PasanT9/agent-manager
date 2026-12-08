@@ -91,7 +91,7 @@ data:
             format: json
         # Budgets and AI cost tracking. A gateway release without them ignores this.
         # Spend is held in memory without Redis and restarts from zero with the controller.
-        ai_cost_management:
+        ai_cost:
           tracking:
             enabled: true
           budgets:
