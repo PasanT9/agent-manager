@@ -16499,6 +16499,7 @@ components:
           example: "312.40"
         unpricedRequests:
           type: integer
+          format: int64
     BudgetMetadata:
       type: object
       required: [name]

@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"math/big"
 	"reflect"
 	"slices"
@@ -399,7 +398,7 @@ func (s *budgetService) responses(ctx context.Context, ouID, orgHandle string, b
 			unpriced += rowUnpriced
 		}
 		out[i].Status.CurrentPeriod = spec.NewBudgetCurrentPeriod(
-			start.Format(time.DateOnly), utils.USDString(spent), int32(min(unpriced, math.MaxInt32))) //nolint:gosec // capped
+			start.Format(time.DateOnly), utils.USDString(spent), unpriced)
 	}
 	return out, nil
 }
