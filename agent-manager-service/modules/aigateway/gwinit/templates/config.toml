@@ -227,7 +227,7 @@ append_resource_path_to_backend = false
 # In memory they start from zero when the controller restarts, and the console keeps the
 # highest total it has been given, so spend looks frozen until new spend passes it and a
 # Block budget counts again from zero. Turn on [counters.redis] for spend that survives.
-[ai_cost_management.tracking]
+[ai_cost.tracking]
 enabled = true
-[ai_cost_management.budgets]
+[ai_cost.budgets]
 enabled = true

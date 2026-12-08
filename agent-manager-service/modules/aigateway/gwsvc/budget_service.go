@@ -166,7 +166,7 @@ func checkBudgetExpression(field, expression string, split bool) error {
 }
 
 // maxBudgetExpressionCost is the gateway's cost limit for one budget expression per request
-// (system-policies/budget maxExpressionCost): above it the gateway stops the expression and
+// (system-policies/ai-cost maxExpressionCost): above it the gateway stops the expression and
 // the budget counts nothing.
 const maxBudgetExpressionCost = 10000
 

@@ -43,7 +43,7 @@ import (
 	"github.com/wso2/agent-manager/agent-manager-service/pkg/dberr"
 )
 
-// AI cost stats: gateways with [ai_cost_management.tracking] on count what every LLM
+// AI cost stats: gateways with [ai_cost.tracking] on count what every LLM
 // request cost and report running totals in cost.report messages. A row is the total one
 // source counted for one combination of project, agent, API key, user, LLM provider and
 // model in one month, kept for 3 months. As with budget spend, the higher total of each
