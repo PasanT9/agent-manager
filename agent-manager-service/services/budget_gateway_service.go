@@ -78,13 +78,15 @@ func newBudgetGatewayService(
 	return &budgetGatewayService{budgetRepo: budgetRepo, gatewayRepo: gatewayRepo, events: events, orgHandle: orgHandle}
 }
 
-// budgetGatewayPayload is the budget as a gateway gets it: the Budget kind without what only the
-// control plane uses (display name, description, warnings, labels), with the organization's handle
-// and the budget's stored key as its annotations. The key is never made here: a gateway counts the
+// budgetGatewayPayload is the budget as a gateway gets it: the gateway's Budget kind, which has
+// nothing the control plane alone uses (display name, description, warnings, labels), with the
+// organization's handle and the budget's stored key as its annotations. The key is never made here: a gateway counts the
 // budget's spend under the one stored when the budget was created.
 func budgetGatewayPayload(b *models.Budget, orgHandle string) models.BudgetGatewayPayload {
-	spec := b.Configuration
-	spec.DisplayName, spec.Description, spec.Warnings, spec.Labels = "", nil, nil, nil
+	cfg := b.Configuration
+	spec := models.GatewayBudgetSpec{
+		BudgetKey: b.Key, Status: cfg.Status, Limit: cfg.Limit, Filters: cfg.Filters, Exemptions: cfg.Exemptions,
+	}
 	if spec.Filters == nil {
 		spec.Filters = []models.BudgetFilter{}
 	}
@@ -92,16 +94,16 @@ func budgetGatewayPayload(b *models.Budget, orgHandle string) models.BudgetGatew
 		spec.Exemptions = []models.BudgetExemption{}
 	}
 	meta := models.BudgetKindMetadata{
-		Name: b.Name, Annotations: map[string]string{models.BudgetKeyAnnotation: b.Key},
+		Name: b.Name,
 	}
 	if orgHandle != "" {
-		meta.Annotations[models.BudgetOrgAnnotation] = orgHandle
+		meta.Annotations = map[string]string{models.GatewayBudgetOrgAnnotation: orgHandle}
 	}
 	return models.BudgetGatewayPayload{
 		BudgetID:  b.ID.String(),
 		UpdatedAt: b.UpdatedAt.UTC(),
-		Budget: models.BudgetKind{
-			APIVersion: models.BudgetAPIVersion, Kind: models.BudgetKindName, Metadata: meta, Spec: spec,
+		Budget: models.GatewayBudget{
+			APIVersion: models.GatewayBudgetAPIVersion, Kind: models.BudgetKindName, Metadata: meta, Spec: spec,
 		},
 	}
 }

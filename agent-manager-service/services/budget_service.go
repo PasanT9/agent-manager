@@ -158,9 +158,9 @@ func budgetNameTaken() *BudgetError {
 }
 
 // budgetKeyTaken is a budget key another budget of the organization holds, reported like a name
-// that is taken, about the annotation that carries it.
+// that is taken, about the field that carries it.
 func budgetKeyTaken() *BudgetError {
-	return newBudgetError(utils.ErrCodeBudgetAlreadyExists, fieldKeyAnnotation, msgExists)
+	return newBudgetError(utils.ErrCodeBudgetAlreadyExists, fieldBudgetKey, msgExists)
 }
 
 func budgetNotFound() *BudgetError {
@@ -716,8 +716,8 @@ func budgetCountsAgent(c *models.BudgetConfig, project, agent string) bool {
 	return projectNamed
 }
 
-// budgetAsKind is a stored budget as the API returns it: the Budget kind, with the org-id and
-// budget-key annotations and the server's fields in status.
+// budgetAsKind is a stored budget as the API returns it: the Budget kind, with the org-id
+// annotation, spec.budgetKey and the server's fields in status.
 func budgetAsKind(b *models.Budget, orgHandle string) *spec.Budget {
 	c := b.Configuration
 	filters := make([]spec.BudgetFilter, 0, len(c.Filters))
@@ -740,7 +740,8 @@ func budgetAsKind(b *models.Budget, orgHandle string) *spec.Budget {
 	if c.Warnings != nil {
 		budgetSpec.Warnings = &spec.BudgetWarnings{Thresholds: c.Warnings.Thresholds, Channels: c.Warnings.Channels}
 	}
-	annotations := map[string]string{models.BudgetKeyAnnotation: b.Key}
+	budgetSpec.BudgetKey = &b.Key
+	annotations := map[string]string{}
 	if orgHandle != "" {
 		annotations[models.BudgetOrgAnnotation] = orgHandle
 	}

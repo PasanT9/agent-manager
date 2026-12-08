@@ -110,7 +110,7 @@ func (e *BudgetError) Unwrap() error {
 // metadata.annotations.<annotation key>.
 const (
 	fieldOrgAnnotation = "metadata.annotations." + models.BudgetOrgAnnotation
-	fieldKeyAnnotation = "metadata.annotations." + models.BudgetKeyAnnotation
+	fieldBudgetKey     = "spec.budgetKey"
 )
 
 // The messages of the feature's errors: short, generic and fixed per kind of problem, like the
@@ -183,7 +183,7 @@ func (v *budgetValidator) first() *BudgetError {
 // (import).
 type budgetRequest struct {
 	Name string
-	// Key is the budget-key annotation as sent: nil when left out. A create uses it as the budget's
+	// Key is spec.budgetKey as sent: nil when left out. A create uses it as the budget's
 	// key; an update must carry the budget's own.
 	Key *string
 	// OrgID is the org-id annotation: nil when left out, filled in with the path's.
@@ -199,7 +199,7 @@ type budgetRequest struct {
 }
 
 // budgetFromKind reads a Budget kind sent to the API; its org-id annotation, if given, is kept
-// for the organization check and its budget-key annotation, if given and of the form a gateway
+// for the organization check, and its spec.budgetKey, if given and of the form a gateway
 // accepts, for the key; other annotations are ignored.
 func budgetFromKind(kind spec.Budget) (budgetRequest, *BudgetError) {
 	if kind.ApiVersion != models.BudgetAPIVersion {
@@ -213,6 +213,12 @@ func budgetFromKind(kind spec.Budget) (budgetRequest, *BudgetError) {
 		Status: kind.Spec.Status, Limit: kind.Spec.Limit, Filters: kind.Spec.Filters,
 		Exemptions: kind.Spec.Exemptions, Warnings: kind.Spec.Warnings, Labels: kind.Metadata.Labels,
 	}
+	if key := kind.Spec.BudgetKey; key != nil {
+		if !budgetKeyPattern.MatchString(*key) {
+			return budgetRequest{}, invalidBudget(fieldBudgetKey, msgKey)
+		}
+		req.Key = key
+	}
 	if kind.Metadata.Annotations != nil {
 		if org, ok := (*kind.Metadata.Annotations)[models.BudgetOrgAnnotation]; ok {
 			org = strings.TrimSpace(org)
@@ -220,12 +226,6 @@ func budgetFromKind(kind spec.Budget) (budgetRequest, *BudgetError) {
 				return budgetRequest{}, invalidBudget(fieldOrgAnnotation, msgOrg)
 			}
 			req.OrgID = &org
-		}
-		if key, ok := (*kind.Metadata.Annotations)[models.BudgetKeyAnnotation]; ok {
-			if !budgetKeyPattern.MatchString(key) {
-				return budgetRequest{}, invalidBudget(fieldKeyAnnotation, msgKey)
-			}
-			req.Key = &key
 		}
 	}
 	return req, nil
@@ -239,13 +239,13 @@ func checkBudgetOrg(sent *string, orgHandle string) *BudgetError {
 	return invalidBudget(fieldOrgAnnotation, msgOrg)
 }
 
-// checkBudgetKey checks a budget's budget-key annotation, when sent, is the key the budget has: the
+// checkBudgetKey checks a budget's spec.budgetKey, when sent, is the key the budget has: the
 // key cannot be changed, and what an update sends back is what it loaded.
 func checkBudgetKey(sent *string, stored string) *BudgetError {
 	if sent == nil || *sent == stored {
 		return nil
 	}
-	return invalidBudget(fieldKeyAnnotation, msgKey)
+	return invalidBudget(fieldBudgetKey, msgKey)
 }
 
 // validateBudget checks a new budget's payload and returns its settings with defaults filled in,
