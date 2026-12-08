@@ -5226,7 +5226,7 @@ paths:
       description: |
         Creates many budgets from a CSV file, one budget per row. Each row is
         checked like a created budget; if any row fails, nothing is saved. With dryRun, every
-        row is checked and nothing is saved. Needs costs.write, also with onExisting=update.
+        row is checked and nothing is saved. Needs costs:write, also with onExisting=update.
 
         Columns (name, amount, period and action required):
         name,displayName,description,amount,period,action,blockAt,splitBy,splitByExpression,llmProvider,project,agent,apiKey,attributes,exemptions,thresholds,channels,labels
@@ -5529,7 +5529,7 @@ paths:
       description: >-
         What LLM traffic cost in the last 3 months, the current one so far, grouped by one
         value. Counted by gateways with cost tracking on, with or without
-        budgets. Every group, highest cost first; no paging. Needs costs.read.
+        budgets. Every group, highest cost first; no paging. Needs costs:read.
       operationId: getCosts
       tags:
         - Costs
@@ -5592,7 +5592,7 @@ paths:
         The model prices the gateways use, USD per 1M tokens, read-only. One catalog per
         organization: gateways send their price file after they connect, new models are added
         and a changed price replaces the stored one, so the last push wins; models a file no
-        longer lists are kept. Needs costs.read.
+        longer lists are kept. Needs costs:read.
       operationId: getModelPrices
       tags:
         - Costs
@@ -8152,7 +8152,7 @@ components:
           description: >-
             Handles (metadata.name) of the gateways the proxy is placed on; a read returns handles too, and
             a UUID is refused. Absent on a PUT leaves the placement alone; an
-            empty list undeploys it everywhere. Declaring it needs ai-gateway:llm-proxies.deploy as well as
+            empty list undeploys it everywhere. Declaring it needs ai_gateway:llm_proxy:deploy as well as
             the permission of the write. An unknown gateway, one listed twice, or two gateways of one environment, is refused
             with 400 before anything is written. A gateway that then fails to deploy or undeploy is reported in
             status.warnings, the resource is still saved, and the old placement is kept if any deploy failed. If every new gateway fails, the call returns 502: a POST then deletes the proxy again so the request can be repeated, and a PUT keeps its saved changes. A PUT also re-renders the proxy on the gateways that keep it.
@@ -9566,7 +9566,7 @@ components:
           example: OpenAI Provider
           type: string
         gateways:
-          description: Handles (metadata.name) of the gateways the provider is placed on; a read returns handles too. A UUID is refused. Absent on a PUT leaves the placement alone; an empty list undeploys it everywhere. Declaring it needs ai-gateway:llm-providers.deploy as well as the permission of the write. An unknown gateway, or one listed twice, is refused with 400 before anything is written. A gateway that fails to deploy or undeploy is reported in status.warnings, and the resource is still saved. A handle names whichever gateway holds it when the document is written, so a gateway deleted and registered again under the same name takes over the placement on the next write.
+          description: Handles (metadata.name) of the gateways the provider is placed on; a read returns handles too. A UUID is refused. Absent on a PUT leaves the placement alone; an empty list undeploys it everywhere. Declaring it needs ai_gateway:llm_provider:deploy as well as the permission of the write. An unknown gateway, or one listed twice, is refused with 400 before anything is written. A gateway that fails to deploy or undeploy is reported in status.warnings, and the resource is still saved. A handle names whichever gateway holds it when the document is written, so a gateway deleted and registered again under the same name takes over the placement on the next write.
           items:
             example: prod-egress
             maxLength: 64

@@ -21,8 +21,8 @@ import (
 	"github.com/wso2/agent-manager/agent-manager-service/modules/aigateway/gwperm"
 )
 
-// RegisterBudgetRoutes registers the budget routes: costs.read reads budgets, costs.write
-// creates, updates and imports them, and costs.delete deletes them.
+// RegisterBudgetRoutes registers the budget routes: costs:read reads budgets, costs:write
+// creates, updates and imports them, and costs:delete deletes them.
 func RegisterBudgetRoutes(rr Router, controller gwctl.BudgetController) {
 	base := "/budgets"
 	rr.HandleFuncWithValidationAndAuthz("GET "+base, gwperm.CostRead, controller.ListBudgets)

@@ -46,7 +46,7 @@ const (
 	maxEventDestinationsPerOrg = 50
 	maxEventNameLength         = 100
 	maxEventDescriptionLength  = 500
-	destinationTestMessage     = "Test event from WSO2 Agent Manager. No action is needed."
+	destinationTestMessage     = "Test event from Choreo Agent Manager. No action is needed."
 	// maxNamedSubscriptions bounds how many subscriptions an error names.
 	maxNamedSubscriptions = 5
 )
