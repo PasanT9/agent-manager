@@ -51,12 +51,15 @@ type GatewayUsageMessage struct {
 	Usages []GatewayUsageEntry `json:"usages"`
 }
 
-// GatewayUsageEntry is one usage's total in one period, across every gateway sharing the
-// counter it was counted in.
+// GatewayUsageEntry is one usage's total in one period, across every gateway
+// sharing the counter it was counted in. Source tells that counter apart from
+// others counting the same usage (as for cost); a gateway that reports none is
+// stored as gwmodels.BudgetUsageNoSource.
 type GatewayUsageEntry struct {
 	Budget           string            `json:"budget"`
 	PeriodStart      string            `json:"periodStart"`
 	UsageUUID        string            `json:"usageUuid"`
+	Source           string            `json:"source"`
 	Usage            map[string]string `json:"usage"`
 	Spent            string            `json:"spent"`
 	UnpricedRequests int64             `json:"unpricedRequests"`
@@ -100,7 +103,7 @@ type pendingUsage struct {
 	usages map[usageEntryKey]GatewayUsageEntry
 }
 
-type usageEntryKey struct{ budget, usage, period string }
+type usageEntryKey struct{ budget, usage, period, source string }
 
 // defaultUsageFlush is the flush interval when the settings give none.
 const defaultUsageFlush = 5 * time.Second
@@ -231,7 +234,10 @@ func (s *BudgetWarningService) coalesce(ouID string, msg GatewayUsageMessage) {
 				"budget", a.Budget, "usageUuid", a.UsageUUID, "reason", amountReason("spent", a.Spent))
 			continue
 		}
-		k := usageEntryKey{a.Budget, a.UsageUUID, a.PeriodStart}
+		if a.Source == "" {
+			a.Source = gwmodels.BudgetUsageNoSource
+		}
+		k := usageEntryKey{a.Budget, a.UsageUUID, a.PeriodStart, a.Source}
 		if old, seen := p.usages[k]; seen {
 			if !gwutil.DecimalGreater(a.Spent, old.Spent) {
 				a.Spent = old.Spent
@@ -359,13 +365,20 @@ func usageRow(b *gwmodels.Budget, ouID string, a GatewayUsageEntry) (gwmodels.Bu
 	if a.UnpricedRequests < 0 {
 		return gwmodels.BudgetUsage{}, errors.New("unpricedRequests is negative")
 	}
+	// A source is optional: a gateway that reports none is stored as the source "-".
+	source := a.Source
+	if source == "" {
+		source = gwmodels.BudgetUsageNoSource
+	} else if err := checkCostSource(source); err != nil {
+		return gwmodels.BudgetUsage{}, err
+	}
 	for k, v := range a.Usage {
 		if gwutil.HasUnstorableText(k) || gwutil.HasUnstorableText(v) {
 			return gwmodels.BudgetUsage{}, errors.New("usage has a NUL or invalid UTF-8")
 		}
 	}
 	return gwmodels.BudgetUsage{
-		BudgetID: b.ID, BudgetUsageID: budgetUsageID, OUID: ouID,
+		BudgetID: b.ID, BudgetUsageID: budgetUsageID, OUID: ouID, Source: source,
 		Usage: usageValues(a.Usage), PeriodStart: periodStart,
 		Spent: a.Spent, UnpricedRequests: a.UnpricedRequests,
 	}, nil
