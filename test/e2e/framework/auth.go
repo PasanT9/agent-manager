@@ -51,7 +51,7 @@ const ampScopes = "amp:agent:build amp:agent:create amp:agent:delete amp:agent:r
 	"amp:role:create amp:role:delete amp:role:read amp:role:update " +
 	"amp:profile:read amp:profile:update_attributes " +
 	// The AI Gateway module's permissions.
-	"amp:ai_gateway:costs:read amp:ai_gateway:costs:write amp:ai_gateway:costs:delete " +
+	"amp:ai_gateway:cost:read amp:ai_gateway:budget:create amp:ai_gateway:budget:update amp:ai_gateway:budget:delete " +
 	"amp:ai_gateway:gateway:create amp:ai_gateway:gateway:read amp:ai_gateway:gateway:update amp:ai_gateway:gateway:delete amp:ai_gateway:gateway:token_manage " +
 	"amp:ai_gateway:llm_provider:create amp:ai_gateway:llm_provider:read amp:ai_gateway:llm_provider:update amp:ai_gateway:llm_provider:delete " +
 	"amp:ai_gateway:llm_provider:configure_guardrail amp:ai_gateway:llm_provider:connect amp:ai_gateway:llm_provider:deploy amp:ai_gateway:llm_provider:api_key_manage " +

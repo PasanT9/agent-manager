@@ -224,6 +224,10 @@ type Page struct {
 	// Permission, if set, is one the caller must hold to see the page: one
 	// of the module's own (as named in Permissions) or a core permission.
 	Permission string `json:"permission,omitempty"`
+	// Setting, if set, is one of the module's settings (as Runtime.Config reads it): the
+	// page is offered only while it is true. A setting that is not set takes the Default its
+	// Settings entry declares; with none declared, the page is left out.
+	Setting string `json:"setting,omitempty"`
 }
 
 // NavItem adds a console navigation entry that opens one of the module's pages.

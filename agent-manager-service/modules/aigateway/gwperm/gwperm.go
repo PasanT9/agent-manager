@@ -97,11 +97,13 @@ const (
 
 	AgentAPIKeyManage = "ai_gateway:agent_api_key:manage"
 
-	// Cost management: costs:read views costs and budgets, costs:write creates,
-	// updates and imports budgets, costs:delete deletes them.
-	CostRead   = "ai_gateway:costs:read"
-	CostWrite  = "ai_gateway:costs:write"
-	CostDelete = "ai_gateway:costs:delete"
+	// Cost management: cost:read views costs, budgets with their spend and the price
+	// list; budget:create, budget:update and budget:delete change budgets. Importing
+	// budgets needs create and update, since an import can update a budget.
+	CostRead     = "ai_gateway:cost:read"
+	BudgetCreate = "ai_gateway:budget:create"
+	BudgetUpdate = "ai_gateway:budget:update"
+	BudgetDelete = "ai_gateway:budget:delete"
 
 	// The environment tier is an authorization axis of its own, about where
 	// an action lands rather than what it is. DeployNonProduction is the
@@ -157,9 +159,10 @@ var Actions = []Action{
 	{"agent_identity:update", "Update Agent Identities", "Update an agent identity"},
 	{"agent_identity:delete", "Delete Agent Identities", "Delete an agent identity"},
 	{"agent_api_key:manage", "Manage Agent API Keys", "Create, update, and delete agent API keys"},
-	{"costs:read", "Read AI Costs and Budgets", "View costs, and budgets with their spend"},
-	{"costs:write", "Manage Budgets", "Create, update, enable, disable and import budgets"},
-	{"costs:delete", "Delete Budgets", "Delete a budget"},
+	{"cost:read", "Read AI Costs and Budgets", "View costs, and budgets with their spend"},
+	{"budget:create", "Create Budgets", "Create a budget; with budget:update, import budgets"},
+	{"budget:update", "Update Budgets", "Update, enable and disable a budget"},
+	{"budget:delete", "Delete Budgets", "Delete a budget"},
 	{"deploy:non_production", "Deploy to Non-Production Environments", "Deploy, promote, or suspend an agent in a non-production environment"},
 	{"deploy:production", "Deploy to Production Environments", "Deploy, promote, or suspend an agent in an environment flagged isProduction (with deploy:non_production)"},
 }
@@ -178,7 +181,7 @@ var (
 	proxyAll    = []string{"llm_proxy:create", "llm_proxy:read", "llm_proxy:update", "llm_proxy:delete", "llm_proxy:deploy", "llm_proxy:api_key_manage"}
 	identityAll = []string{"agent_identity:create", "agent_identity:read", "agent_identity:update", "agent_identity:delete"}
 	gatewayAll  = []string{"gateway:create", "gateway:read", "gateway:update", "gateway:delete", "gateway:token_manage"}
-	budgetAll   = []string{"costs:read", "costs:write", "costs:delete"}
+	costAll     = []string{"cost:read", "budget:create", "budget:update", "budget:delete"}
 )
 
 func join(lists ...[]string) []string {
@@ -192,17 +195,17 @@ func join(lists ...[]string) []string {
 // RoleGrants is what each predefined role holds, by action name: what the
 // roles held of these permissions under their former names.
 var RoleGrants = map[string][]string{
-	RoleAdmin: join(gatewayAll, providerAll, templateAll, proxyAll, mcpAll, scopeAll, identityAll, budgetAll,
+	RoleAdmin: join(gatewayAll, providerAll, templateAll, proxyAll, mcpAll, scopeAll, identityAll, costAll,
 		[]string{"catalog:read", "agent_api_key:manage", "deploy:non_production", "deploy:production"}),
-	// A Developer reads the organization's costs and budgets (costs:read) but cannot change them.
+	// A Developer reads the organization's costs and budgets (cost:read) but cannot change them.
 	RoleDeveloper: join([]string{
 		"gateway:read", "llm_provider_template:read",
 		"llm_provider:read", "llm_provider:configure_guardrail", "llm_provider:connect",
 		"mcp_server:read", "mcp_server:configure_guardrail", "mcp_server:connect", "mcp_server:api_key_manage",
 		"scope:read",
-	}, proxyAll, []string{"agent_identity:read", "catalog:read", "agent_api_key:manage", "deploy:non_production", "costs:read"}),
-	RoleAILead: join(providerAll, templateAll, mcpAll, scopeAll, budgetAll,
+	}, proxyAll, []string{"agent_identity:read", "catalog:read", "agent_api_key:manage", "deploy:non_production", "cost:read"}),
+	RoleAILead: join(providerAll, templateAll, mcpAll, scopeAll, costAll,
 		[]string{"catalog:read", "agent_api_key:manage", "deploy:non_production"}),
-	RolePlatformEngineer: join(gatewayAll, providerAll, templateAll, mcpAll, scopeAll, identityAll, budgetAll,
+	RolePlatformEngineer: join(gatewayAll, providerAll, templateAll, mcpAll, scopeAll, identityAll, costAll,
 		[]string{"catalog:read", "agent_api_key:manage", "deploy:non_production", "deploy:production"}),
 }

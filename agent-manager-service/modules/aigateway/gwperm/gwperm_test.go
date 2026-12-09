@@ -19,6 +19,7 @@ package gwperm
 import (
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/wso2/agent-manager/agent-manager-service/rbac"
@@ -35,11 +36,11 @@ func TestEnvironmentTierScopes(t *testing.T) {
 	}
 }
 
-// TestActions checks the module's 45 permissions: <resource>:<action> in snake_case, unique,
+// TestActions checks the module's 46 permissions: <resource>:<action> in snake_case, unique,
 // and every role grant names one of them.
 func TestActions(t *testing.T) {
-	if len(Actions) != 45 {
-		t.Errorf("%d permissions, want 45", len(Actions))
+	if len(Actions) != 46 {
+		t.Errorf("%d permissions, want 46", len(Actions))
 	}
 	name := regexp.MustCompile(`^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$`)
 	var names []string
@@ -74,6 +75,46 @@ func TestEveryTierGrantSitsAboveTheFloor(t *testing.T) {
 	for role, granted := range RoleGrants {
 		if slices.Contains(granted, "deploy:production") && !slices.Contains(granted, "deploy:non_production") {
 			t.Errorf("role %q holds deploy:production without deploy:non_production", role)
+		}
+	}
+}
+
+// TestCostPermissions pins the cost permissions to the naming rules: a singular resource,
+// create, read, update and delete as the actions, and no "write".
+func TestCostPermissions(t *testing.T) {
+	for perm, scope := range map[string]string{
+		CostRead:     "amp:ai_gateway:cost:read",
+		BudgetCreate: "amp:ai_gateway:budget:create",
+		BudgetUpdate: "amp:ai_gateway:budget:update",
+		BudgetDelete: "amp:ai_gateway:budget:delete",
+	} {
+		if got := Scope(perm); got != scope {
+			t.Errorf("Scope(%q) = %q, want %q", perm, got, scope)
+		}
+	}
+	for _, a := range Actions {
+		if strings.HasSuffix(a.Name, ":write") || strings.HasPrefix(a.Name, "costs:") {
+			t.Errorf("permission %q breaks the naming rules: singular resource, no write action", a.Name)
+		}
+	}
+}
+
+// TestCostRoleGrants: the Admin, AI Lead and Platform Engineer hold all four cost permissions;
+// a Developer only reads.
+func TestCostRoleGrants(t *testing.T) {
+	for _, role := range []string{RoleAdmin, RoleAILead, RolePlatformEngineer} {
+		for _, p := range []string{"cost:read", "budget:create", "budget:update", "budget:delete"} {
+			if !slices.Contains(RoleGrants[role], p) {
+				t.Errorf("%s is not granted %q", role, p)
+			}
+		}
+	}
+	if !slices.Contains(RoleGrants[RoleDeveloper], "cost:read") {
+		t.Error("Developer is not granted cost:read")
+	}
+	for _, p := range []string{"budget:create", "budget:update", "budget:delete"} {
+		if slices.Contains(RoleGrants[RoleDeveloper], p) {
+			t.Errorf("Developer must not be granted %q", p)
 		}
 	}
 }

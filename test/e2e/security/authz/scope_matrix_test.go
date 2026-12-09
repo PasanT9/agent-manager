@@ -173,8 +173,8 @@ func guardedRoutes(org string) []guardedRoute {
 		{http.MethodDelete, gwBase + "/mcp-proxies/" + absentName, []string{"amp:ai_gateway:mcp_server:delete"}},
 
 		// --- Cost management: a budget's removal, and its change (it can be switched off) ---
-		{http.MethodPut, gwBase + "/budgets/" + absentName, []string{"amp:ai_gateway:costs:write"}},
-		{http.MethodDelete, gwBase + "/budgets/" + absentName, []string{"amp:ai_gateway:costs:delete"}},
+		{http.MethodPut, gwBase + "/budgets/" + absentName, []string{"amp:ai_gateway:budget:update"}},
+		{http.MethodDelete, gwBase + "/budgets/" + absentName, []string{"amp:ai_gateway:budget:delete"}},
 
 		// --- Agent identity roles ---------------------------------------------
 		{http.MethodDelete, gwBase + "/agent-identities/roles/" + absentName, []string{"amp:ai_gateway:agent_identity:delete"}},

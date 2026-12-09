@@ -24,9 +24,11 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/wso2/agent-manager/agent-manager-service/config"
 	"github.com/wso2/agent-manager/agent-manager-service/coreext"
 	"github.com/wso2/agent-manager/agent-manager-service/middleware/growthanalytics"
 	"github.com/wso2/agent-manager/agent-manager-service/middleware/jwtassertion"
@@ -547,6 +549,9 @@ func (h *Host) UI() []ModuleUI {
 			*list = append(*list, e)
 		}
 		for _, p := range mf.UI.Pages {
+			if p.Setting != "" && !settingOn(name, mf, p.Setting) {
+				continue
+			}
 			add(&m.Pages, UIEntry{ID: p.ID}, p.Permission)
 		}
 		for _, n := range mf.UI.Nav {
@@ -558,4 +563,19 @@ func (h *Host) UI() []ModuleUI {
 		out = append(out, m)
 	}
 	return out
+}
+
+// settingOn reports whether a module setting is true: as set, else the default its manifest
+// declares. A value that is not a boolean counts as off.
+func settingOn(module string, mf modkit.Manifest, key string) bool {
+	v := strings.TrimSpace(config.Value(config.ModuleConfigKey(module, key)))
+	if v == "" {
+		for _, s := range mf.Settings {
+			if s.Key == key {
+				v = s.Default
+			}
+		}
+	}
+	on, err := strconv.ParseBool(v)
+	return err == nil && on
 }

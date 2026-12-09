@@ -21,15 +21,16 @@ import (
 	"github.com/wso2/agent-manager/agent-manager-service/modules/aigateway/gwperm"
 )
 
-// RegisterBudgetRoutes registers the budget routes: costs:read reads budgets, costs:write
-// creates, updates and imports them, and costs:delete deletes them.
+// RegisterBudgetRoutes registers the budget routes: cost:read reads budgets, budget:create
+// creates them, budget:update updates them, and budget:delete deletes them. The import
+// needs create and update, because it can update a budget that exists.
 func RegisterBudgetRoutes(rr Router, controller gwctl.BudgetController) {
 	base := "/budgets"
 	rr.HandleFuncWithValidationAndAuthz("GET "+base, gwperm.CostRead, controller.ListBudgets)
-	rr.HandleFuncWithValidationAndAuthz("POST "+base, gwperm.CostWrite, controller.CreateBudget)
-	rr.HandleFuncWithValidationAndAuthz("POST "+base+"/import", gwperm.CostWrite, controller.ImportBudgets)
+	rr.HandleFuncWithValidationAndAuthz("POST "+base, gwperm.BudgetCreate, controller.CreateBudget)
+	rr.HandleFuncWithValidationAndAllAuthz("POST "+base+"/import", controller.ImportBudgets, gwperm.BudgetCreate, gwperm.BudgetUpdate)
 	rr.HandleFuncWithValidationAndAuthz("GET "+base+"/{budgetName}", gwperm.CostRead, controller.GetBudget)
 	rr.HandleFuncWithValidationAndAuthz("GET "+base+"/{budgetName}/usage", gwperm.CostRead, controller.GetBudgetUsage)
-	rr.HandleFuncWithValidationAndAuthz("PUT "+base+"/{budgetName}", gwperm.CostWrite, controller.UpdateBudget)
-	rr.HandleFuncWithValidationAndAuthz("DELETE "+base+"/{budgetName}", gwperm.CostDelete, controller.DeleteBudget)
+	rr.HandleFuncWithValidationAndAuthz("PUT "+base+"/{budgetName}", gwperm.BudgetUpdate, controller.UpdateBudget)
+	rr.HandleFuncWithValidationAndAuthz("DELETE "+base+"/{budgetName}", gwperm.BudgetDelete, controller.DeleteBudget)
 }

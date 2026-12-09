@@ -34,6 +34,9 @@ const envPrefix = "MODULE_AI_GATEWAY_"
 // Settings are the gateway's settings.
 type Settings struct {
 	DefaultGateway DefaultGateway
+	// CostManagementDisabled is COST_MANAGEMENT_ENABLED false: budgets, AI costs and the price catalog
+	// are off. Stated as off so that a Settings built without it keeps them on.
+	CostManagementDisabled bool
 	// A2ACardFetchDialAddr, when set, is the host:port every platform card fetch dials instead of its URL host.
 	A2ACardFetchDialAddr string
 	ManifestCache        ManifestCache
@@ -188,7 +191,8 @@ func Load(get func(key string) string) (Settings, error) {
 			AllowHeaders:     r.str("AGENT_CORS_ALLOWED_HEADERS", "authorization,Content-Type,Origin,X-API-Key"),
 			AllowCredentials: r.boolean("AGENT_CORS_ALLOW_CREDENTIALS", false),
 		},
-		BudgetUsageFlush: r.seconds("BUDGET_USAGE_FLUSH_SECONDS", 5),
+		BudgetUsageFlush:       r.seconds("BUDGET_USAGE_FLUSH_SECONDS", 5),
+		CostManagementDisabled: !r.boolean("COST_MANAGEMENT_ENABLED", true),
 	}
 	s.check(&r)
 	return s, errors.Join(r.errs...)

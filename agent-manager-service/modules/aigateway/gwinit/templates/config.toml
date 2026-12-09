@@ -228,6 +228,6 @@ append_resource_path_to_backend = false
 # highest total it has been given, so spend looks frozen until new spend passes it and a
 # Block budget counts again from zero. Turn on [counters.redis] for spend that survives.
 [ai_cost.tracking]
-enabled = true
+enabled = {{if .CostManagementDisabled}}false{{else}}true{{end}}
 [ai_cost.budgets]
-enabled = true
+enabled = {{if .CostManagementDisabled}}false{{else}}true{{end}}

@@ -74,6 +74,8 @@ type BudgetWarningService struct {
 	usage    gwrepo.BudgetUsageRepository
 	gateways gwrepo.GatewayRepository
 	costs    CostRecorder
+	// disabled is COST_MANAGEMENT_ENABLED false: nothing gateways report is kept.
+	disabled bool
 	// notifier sends warnings to channels; nil records spend without warnings.
 	notifier notifyv1.Notifier
 
@@ -122,7 +124,7 @@ func NewBudgetWarningService(
 		flush = defaultUsageFlush
 	}
 	return &BudgetWarningService{
-		budgets: budgets, usage: usage, gateways: gateways, costs: costs, notifier: notifier,
+		budgets: budgets, usage: usage, gateways: gateways, costs: costs, notifier: notifier, disabled: settings.CostManagementDisabled,
 		pending: map[string]*pendingUsage{}, flush: flush, stopCh: make(chan struct{}),
 		keptFrom: map[uuid.UUID]time.Time{},
 	}
@@ -176,6 +178,9 @@ func (s *BudgetWarningService) Stop() error {
 // pending totals once started (no database work). Before Start it records inline, so
 // tests and callers without the writer loop still see the totals written.
 func (s *BudgetWarningService) HandleUsage(ctx context.Context, gatewayID string, payload json.RawMessage) {
+	if s.disabled {
+		return
+	}
 	if !s.started.Load() {
 		s.RecordUsage(ctx, gatewayID, payload)
 		return
@@ -193,7 +198,7 @@ func (s *BudgetWarningService) HandleUsage(ctx context.Context, gatewayID string
 // so the connection never waits on the database. Before Start (tests) they are written
 // inline.
 func (s *BudgetWarningService) HandleCostReport(ctx context.Context, gatewayID string, payload json.RawMessage) {
-	if s.costs == nil {
+	if s.costs == nil || s.disabled {
 		return
 	}
 	ouID, ok := s.orgOf(gatewayID, slog.With("gatewayID", gatewayID))

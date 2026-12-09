@@ -102,7 +102,7 @@ var ui = modkit.UI{Pages: []modkit.Page{
 	{ID: "ai-gateway/agent-security", Permission: gwperm.AgentRead},
 	{ID: "ai-gateway/configure-agent", Permission: gwperm.AgentRead},
 	{ID: "agent-identity/agent-identity", Permission: "agent_identity:read"},
-	{ID: "ai-gateway/ai-cost-management", Permission: "costs:read"},
+	{ID: "ai-gateway/ai-cost-management", Permission: "cost:read", Setting: "COST_MANAGEMENT_ENABLED"},
 }}
 
 //go:embed api/openapi.yaml
@@ -229,6 +229,7 @@ func build(rt modkit.Runtime) (*gwwire.Gateway, error) {
 		return nil, err
 	}
 	gw.LLMTemplateStore.Load(resources.BuiltInLLMProviderTemplates)
+	gw.CostManagementDisabled = settings.CostManagementDisabled
 	return gw, nil
 }
 

@@ -56,8 +56,6 @@ These existing scopes break the rules above. Keep them as they are, and don't co
 | `amp:ai_gateway:deploy:production`, `amp:ai_gateway:deploy:non_production` | `deploy` is a verb used as the resource, and the environment tier is the action. These gate which environment tier an LLM provider or proxy can be deployed to. A new tier-style gate needs a design discussion. |
 | `amp:events:manage`, `amp:events:read` | `events` is plural. |
 | `amp:ai_gateway:agent_api_key:manage` | Uses plain `manage`, where its peers use `<parent>:api_key_manage`. |
-| `amp:ai_gateway:costs:read`, `amp:ai_gateway:costs:write`, `amp:ai_gateway:costs:delete` | `costs` is plural. |
-| `amp:ai_gateway:costs:write` | `write` is not an allowed action: it covers creating, updating, enabling, disabling and importing budgets as one capability. |
 
 ## Why, and the constraints you can't break
 

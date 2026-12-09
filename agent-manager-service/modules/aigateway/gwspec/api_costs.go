@@ -47,7 +47,7 @@ func (r ApiGetCostsRequest) Execute() (*CostReport, *http.Response, error) {
 /*
 GetCosts Costs
 
-What LLM traffic cost in the last 3 months, the current one so far, grouped by one value. Counted by gateways with cost tracking on, with or without budgets. Every group, highest cost first; no paging. Needs costs:read.
+What LLM traffic cost in the last 3 months, the current one so far, grouped by one value. Counted by gateways with cost tracking on, with or without budgets. Every group, highest cost first; no paging. Needs cost:read.
 
 	@param ctx context.Context - for authentication, logging, cancellation, deadlines, tracing, etc. Passed from http.Request or context.Background().
 	@return ApiGetCostsRequest
@@ -237,7 +237,7 @@ func (r ApiGetModelPricesRequest) Execute() (*ModelPriceList, *http.Response, er
 /*
 GetModelPrices Model prices
 
-The model prices the gateways use, USD per 1M tokens, read-only. One catalog per organization: gateways send their price file after they connect, new models are added and a changed price replaces the stored one, so the last push wins; models a file no longer lists are kept. Needs costs:read.
+The model prices the gateways use, USD per 1M tokens, read-only. One catalog per organization: gateways send their price file after they connect, new models are added and a changed price replaces the stored one, so the last push wins; models a file no longer lists are kept. Needs cost:read.
 
 	@param ctx context.Context - for authentication, logging, cancellation, deadlines, tracing, etc. Passed from http.Request or context.Background().
 	@return ApiGetModelPricesRequest

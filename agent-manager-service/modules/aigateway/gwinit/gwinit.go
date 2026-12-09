@@ -183,6 +183,9 @@ type GatewayConfig struct {
 	// the one the registration token is given, which the core reads.
 	FileOwner string
 	CoreOwner string
+	// CostManagementDisabled is COST_MANAGEMENT_ENABLED false: the gateway's cost tracking and
+	// budgets are written off. Stated as off so that a config built without it keeps them on.
+	CostManagementDisabled bool
 }
 
 // keyPrefix is how the module's settings are named in the environment.
@@ -202,6 +205,7 @@ func LoadGatewayConfig(get func(key string) string) (*GatewayConfig, error) {
 		ListenerPort:      r.port("LISTENER_PORT", 19080),
 		FileOwner:         r.str("FILE_OWNER"),
 	}
+	cfg.CostManagementDisabled = !r.boolean("COST_MANAGEMENT_ENABLED", true)
 	if (cfg.ThunderIssuer == "") != (cfg.ThunderJWKSURL == "") {
 		r.errs = append(r.errs, fmt.Errorf("%sTHUNDER_ISSUER and %sTHUNDER_JWKS_URL must be set together", keyPrefix, keyPrefix))
 	}
@@ -228,6 +232,19 @@ func (r *settings) required(key string) string {
 		r.errs = append(r.errs, fmt.Errorf("%s%s is required", keyPrefix, key))
 	}
 	return v
+}
+
+func (r *settings) boolean(key string, def bool) bool {
+	v := r.str(key)
+	if v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		r.errs = append(r.errs, fmt.Errorf("%s%s must be true or false, got %q", keyPrefix, key, v))
+		return def
+	}
+	return b
 }
 
 func (r *settings) port(key string, def int) int {

@@ -73,6 +73,9 @@ type Gateway struct {
 	SubscriptionPlans            *gwsvc.SubscriptionPlans
 	Permissions                  *gwsvc.Permissions
 	Secrets                      *gwsecret.Store
+
+	// CostManagementDisabled is COST_MANAGEMENT_ENABLED false: the cost routes answer 404.
+	CostManagementDisabled bool
 }
 
 // closeTimeout bounds closing the gateway's WebSockets, within the time the

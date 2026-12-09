@@ -502,7 +502,7 @@ ImportBudgets Import budgets from CSV
 
 Creates many budgets from a CSV file, one budget per row. Each row is
 checked like a created budget; if any row fails, nothing is saved. With dryRun, every
-row is checked and nothing is saved. Needs costs:write, also with onExisting=update.
+row is checked and nothing is saved. Needs budget:create and budget:update, since onExisting=update can change a budget.
 
 Columns (name, amount, period and action required):
 name,displayName,description,amount,period,action,blockAt,splitBy,splitByExpression,llmProvider,project,agent,apiKey,attributes,exemptions,thresholds,channels,labels
