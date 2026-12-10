@@ -81,6 +81,7 @@ import {
   listLLMDeployments,
   listLLMProviderAPIKeys,
   listLLMProviderConsumers,
+  listAllLLMProviders,
   listLLMProviders,
   listLLMProviderTemplates,
   listLLMProxies,
@@ -196,6 +197,17 @@ export function useListLLMProviders(
     queryKey: ["llm-providers", params, query],
     queryFn: async () =>
       providerListFromDocuments(await listLLMProviders(params, query, getToken)),
+    enabled: gatewayPresent && !!params.orgName,
+  });
+}
+
+/** Lists every LLM provider in an org, for pickers that must offer all of them. */
+export function useListAllLLMProviders(params: ListLLMProvidersPathParams) {
+  const gatewayPresent = useUIModulePresent("ai-gateway");
+  const { getToken } = useAuthHooks();
+  return useApiQuery<LLMProviderListResponse>({
+    queryKey: ["llm-providers", "all", params],
+    queryFn: async () => providerListFromDocuments(await listAllLLMProviders(params, getToken)),
     enabled: gatewayPresent && !!params.orgName,
   });
 }
@@ -410,6 +422,55 @@ export function useListLLMProviderAPIKeys(params: ListLLMProviderAPIKeysPathPara
     queryFn: () => listLLMProviderAPIKeys(params, getToken),
     enabled: gatewayPresent && !!(params.orgName && params.providerId),
   });
+}
+
+/**
+ * The API keys of several LLM providers at once, by provider UUID, for pickers that span
+ * providers (a budget's API key consumer). A provider whose keys can't be listed contributes
+ * none; `failed` says so, except for one the user may not list (403), which is just empty.
+ */
+export function useListLLMProvidersAPIKeys(orgName: string | undefined, providerUuids: string[]) {
+  const gatewayPresent = useUIModulePresent("ai-gateway");
+  const { getToken } = useAuthHooks();
+  const query = useApiQuery({
+    queryKey: ["llm-provider-api-keys", orgName, "of", providerUuids],
+    queryFn: async () => {
+      const answers = await Promise.allSettled(
+        providerUuids.map((providerId) =>
+          listLLMProviderAPIKeys({ orgName, providerId }, getToken),
+        ),
+      );
+      const errors = answers.flatMap((a) =>
+        a.status === "rejected" ? [a.reason as { status?: number; code?: string }] : [],
+      );
+      // An ended session is not one provider's failure: the shared handling must see it.
+      // The sign-in library's errors carry a code and no status.
+      // IV02 first: it is the one that signs out.
+      const expired =
+        errors.find((e) => e.code === "SPA-AUTH_CLIENT-VM-IV02") ??
+        errors.find(
+          (e) => e.status === 401 || String(e.code).startsWith("SPA-AUTH"),
+        );
+      if (expired) throw expired;
+      return {
+        keys: answers.flatMap((a, i) =>
+          a.status === "fulfilled"
+            ? (a.value.keys ?? []).map((key) => ({ providerId: providerUuids[i], key }))
+            : [],
+        ),
+        failed: errors.some((e) => e.status !== 403),
+      };
+    },
+    enabled: gatewayPresent && !!orgName && providerUuids.length > 0,
+    retry: false,
+    silent: true,
+  });
+  return {
+    keys: query.data?.keys ?? [],
+    failed: query.isError || !!query.data?.failed,
+    isLoading: query.isLoading,
+    retry: () => void query.refetch(),
+  };
 }
 
 export function useCreateLLMProviderAPIKey() {
