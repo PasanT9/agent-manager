@@ -39,6 +39,7 @@ import (
 	"github.com/wso2/agent-manager/agent-manager-service/modules/aigateway/gwaudit"
 	"github.com/wso2/agent-manager/agent-manager-service/modules/aigateway/gwerr"
 	"github.com/wso2/agent-manager/agent-manager-service/modules/aigateway/gwmodels"
+	"github.com/wso2/agent-manager/agent-manager-service/modules/aigateway/gwperm"
 	"github.com/wso2/agent-manager/agent-manager-service/modules/aigateway/gwrepo"
 	"github.com/wso2/agent-manager/agent-manager-service/modules/aigateway/gwspec"
 	"github.com/wso2/agent-manager/agent-manager-service/pkg/httpx"
@@ -225,11 +226,13 @@ type budgetService struct {
 	gateways     BudgetGatewaySender
 	usageRepo    gwrepo.BudgetUsageRepository
 	channels     notifyv1.Notifier
+	perms        *Permissions
 	now          func() time.Time
 }
 
 // NewBudgetService creates a BudgetService. gateways sends budgets to the gateways that
-// enforce them; usageRepo holds the spend the gateways report.
+// enforce them; usageRepo holds the spend the gateways report; perms answers whether the
+// caller may name notification channels.
 func NewBudgetService(
 	budgetRepo gwrepo.BudgetRepository,
 	artifactRepo gwrepo.ArtifactRepository,
@@ -238,10 +241,11 @@ func NewBudgetService(
 	gateways BudgetGatewaySender,
 	usageRepo gwrepo.BudgetUsageRepository,
 	channels notifyv1.Notifier,
+	perms *Permissions,
 ) BudgetService {
 	return &budgetService{
 		budgetRepo: budgetRepo, artifactRepo: artifactRepo, apiKeyRepo: apiKeyRepo, core: core,
-		gateways: gateways, usageRepo: usageRepo, channels: channels, now: time.Now,
+		gateways: gateways, usageRepo: usageRepo, channels: channels, perms: perms, now: time.Now,
 	}
 }
 
@@ -343,6 +347,9 @@ func (s *budgetService) create(ctx context.Context, ouID, createdBy string, req 
 	if ouID == "" {
 		return nil, gwerr.ErrOrganizationNotFound
 	}
+	if err := s.requireChannelAccess(ctx, nil, req.Warnings); err != nil {
+		return nil, err
+	}
 	budget, err := s.prepareBudget(ctx, ouID, createdBy, req)
 	if err != nil {
 		return nil, err
@@ -357,6 +364,7 @@ func (s *budgetService) create(ctx context.Context, ouID, createdBy string, req 
 		}
 		return nil, err
 	}
+	modkit.AuditResource(ctx, gwaudit.ResourceBudget, budget.ID.String(), req.Name)
 	// Sent after the commit and not retried: a failure is logged, and a gateway that
 	// misses it gets the budget when it next connects.
 	s.gateways.SendBudget(ctx, budget, true)
@@ -691,6 +699,9 @@ func (s *budgetService) Update(ctx context.Context, ouID, name string, kind gwsp
 	if err := fixedFieldsUnchanged(b, req); err != nil {
 		return nil, err
 	}
+	if err := s.requireChannelAccess(ctx, b.Configuration.Warnings, req.Warnings); err != nil {
+		return nil, err
+	}
 	return s.update(ctx, ouID, b, budgetUpdateRequest{
 		DisplayName: req.DisplayName, Description: req.Description, Status: req.Status,
 		Limit:      budgetUpdateLimit{Amount: req.Limit.Amount, Action: req.Limit.Action, BlockAt: req.Limit.BlockAt},
@@ -774,6 +785,7 @@ func (s *budgetService) update(ctx context.Context, ouID string, b *gwmodels.Bud
 		}
 		return nil, err
 	}
+	modkit.AuditResource(ctx, gwaudit.ResourceBudget, b.ID.String(), name)
 	// After the commit, and not retried: see create.
 	s.gateways.SendBudget(ctx, b, false)
 	return s.response(ctx, ouID, b)
@@ -1382,6 +1394,32 @@ func (s *budgetService) checkEditableReferences(ctx context.Context, ouID string
 		}
 	}
 	return s.checkChannels(ctx, ouID, budgetProjects(b), b.Warnings)
+}
+
+// requireChannelAccess refuses naming a notification channel the budget does not already have
+// unless the caller holds events:read, the permission that lists channels. It is checked before
+// the channels are looked up. Keeping or removing channels needs nothing more than the write.
+// Names are compared as they are stored, trimmed.
+func (s *budgetService) requireChannelAccess(ctx context.Context, current *gwmodels.BudgetWarnings, next *gwspec.BudgetWarnings) error {
+	if next == nil || len(next.Channels) == 0 || s.canNameChannels(ctx) {
+		return nil
+	}
+	for _, name := range next.Channels {
+		if current != nil && slices.Contains(current.Channels, strings.TrimSpace(name)) {
+			continue
+		}
+		// The request's own audit record carries the refusal: the 403 makes its outcome a denial,
+		// and these say which scope was missing.
+		modkit.AuditDetail(ctx, "reason", "missing-channel-scope")
+		modkit.AuditDetail(ctx, "missingScope", gwperm.Scope(gwperm.EventsRead))
+		return fmt.Errorf("%w: %s is required to change spec.warnings.channels", httpx.ErrForbidden, gwperm.Scope(gwperm.EventsRead))
+	}
+	return nil
+}
+
+// canNameChannels reports whether the caller holds events:read.
+func (s *budgetService) canNameChannels(ctx context.Context) bool {
+	return s.perms != nil && s.perms.Can(ctx, gwperm.EventsRead)
 }
 
 // checkChannels checks each warning channel, given by name, exists and is available to

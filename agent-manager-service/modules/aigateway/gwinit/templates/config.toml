@@ -223,10 +223,10 @@ artifacts_dir = "/etc/api-platform-gateway/immutable_gateway/artifacts"
 append_resource_path_to_backend = false
 # Spend limits on LLM traffic, and what every LLM request costs, reported to Agent Manager.
 # This gateway runs alone, so the shared counters stay in the controller's memory; a
-# deployment of several gateways turns on [counters.redis] so they share one total.
+# deployment of several gateways turns on [redis] so they share one total.
 # In memory they start from zero when the controller restarts, and the console keeps the
 # highest total it has been given, so spend looks frozen until new spend passes it and a
-# Block budget counts again from zero. Turn on [counters.redis] for spend that survives.
+# Block budget counts again from zero. Turn on [redis] for spend that survives.
 [ai_cost.tracking]
 enabled = {{if .CostManagementDisabled}}false{{else}}true{{end}}
 [ai_cost.budgets]

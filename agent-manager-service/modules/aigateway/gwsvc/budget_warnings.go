@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -97,7 +98,17 @@ type BudgetWarningService struct {
 	// usages; a new period's first write deletes the past ones.
 	periodMu sync.Mutex
 	keptFrom map[uuid.UUID]time.Time
+
+	// unsent are warnings that could not be queued, kept to be tried again with the next flushes;
+	// an event's ID makes a repeat reach a channel once. A replica that stops first loses them.
+	warnMu sync.Mutex
+	unsent []notifyv1.Notification
+
+	now func() time.Time
 }
+
+// maxUnsentWarnings bounds the warnings kept for another try.
+const maxUnsentWarnings = 1000
 
 // pendingUsage is one organization's totals waiting to be written: the highest total
 // reported for each usage period.
@@ -126,7 +137,7 @@ func NewBudgetWarningService(
 	return &BudgetWarningService{
 		budgets: budgets, usage: usage, gateways: gateways, costs: costs, notifier: notifier, disabled: settings.CostManagementDisabled,
 		pending: map[string]*pendingUsage{}, flush: flush, stopCh: make(chan struct{}),
-		keptFrom: map[uuid.UUID]time.Time{},
+		keptFrom: map[uuid.UUID]time.Time{}, now: time.Now,
 	}
 }
 
@@ -270,6 +281,7 @@ func (s *BudgetWarningService) orgOf(gatewayID string, log *slog.Logger) (string
 // writePending writes every organization's coalesced totals: one batch per table, and then
 // the held cost totals.
 func (s *BudgetWarningService) writePending(ctx context.Context) {
+	s.sendHeldWarnings(ctx)
 	s.mu.Lock()
 	pending := s.pending
 	s.pending = map[string]*pendingUsage{}
@@ -308,6 +320,7 @@ func (s *BudgetWarningService) recordForOrg(ctx context.Context, ouID string, ms
 	budgets := map[string]*gwmodels.Budget{}
 	byID := map[uuid.UUID]*gwmodels.Budget{}
 	rows := make([]gwmodels.BudgetUsage, 0, len(msg.Usages))
+	now := s.now()
 	for _, a := range msg.Usages {
 		if gwutil.HasUnstorableText(a.Budget) {
 			// It names no budget, and the database would refuse even the lookup.
@@ -338,6 +351,11 @@ func (s *BudgetWarningService) recordForOrg(ctx context.Context, ouID string, ms
 		if err != nil {
 			warnLimited("usage:"+a.Budget+":"+a.UsageUUID, "Invalid budget usage ignored",
 				"budget", a.Budget, "usageUuid", a.UsageUUID, "reason", err.Error())
+			continue
+		}
+		if !usagePeriodAllowed(b.Configuration.Limit.Period, usage.PeriodStart, now) {
+			warnLimited("usage:"+a.Budget+":"+a.UsageUUID, "Invalid budget usage ignored",
+				"budget", a.Budget, "usageUuid", a.UsageUUID, "reason", "periodStart is not a period of the budget")
 			continue
 		}
 		rows = append(rows, usage)
@@ -389,6 +407,21 @@ func usageRow(b *gwmodels.Budget, ouID string, a GatewayUsageEntry) (gwmodels.Bu
 	}, nil
 }
 
+// usagePeriodTolerance is how far ahead of the server a gateway's clock may run: a period
+// that starts within it is already the gateway's current one.
+const usagePeriodTolerance = 10 * time.Minute
+
+// usagePeriodAllowed reports whether start is a period start the budget has at now: the
+// current period's, the one before it (a total reported late), or the next one when it
+// starts within usagePeriodTolerance. The budget's own period gives the starts, as
+// the budget's spend is read.
+func usagePeriodAllowed(period string, start, now time.Time) bool {
+	current := budgetPeriodStart(period, now)
+	return start.Equal(current) ||
+		start.Equal(budgetPeriodStart(period, current.Add(-time.Second))) ||
+		start.Equal(budgetPeriodStart(period, now.Add(usagePeriodTolerance)))
+}
+
 // usageValues are the values an usage is separated by, as pages and warnings
 // show them: an agent ("project/agent" on the gateway) is split into project and agent.
 func usageValues(labels map[string]string) map[string]string {
@@ -428,7 +461,15 @@ func (s *BudgetWarningService) record(ctx context.Context, budgets map[uuid.UUID
 	var written []gwmodels.BudgetUsage
 	var failure error
 	left := writeIsolating(rows, func(batch []gwmodels.BudgetUsage) error {
-		if failure = s.usage.Record(ctx, batch, warn, publish); failure != nil {
+		failure = s.usage.Record(ctx, batch, warn, publish)
+		var unsent *gwrepo.WarningsNotSentError
+		if errors.As(failure, &unsent) {
+			// The spend is written; its warnings are tried again with the next flushes.
+			log.Error("Failed to queue budget warnings", "warnings", len(unsent.Warnings), "error", unsent.Err)
+			s.holdWarnings(unsent.Warnings, log)
+			failure = nil
+		}
+		if failure != nil {
 			return failure
 		}
 		written = append(written, batch...)
@@ -444,6 +485,50 @@ func (s *BudgetWarningService) record(ctx context.Context, budgets map[uuid.UUID
 		return false
 	}
 	return true
+}
+
+// holdWarnings keeps warnings that could not be queued, up to maxUnsentWarnings; one already
+// held is not kept twice.
+func (s *BudgetWarningService) holdWarnings(warnings []notifyv1.Notification, log *slog.Logger) {
+	s.warnMu.Lock()
+	defer s.warnMu.Unlock()
+	dropped := 0
+	for _, w := range warnings {
+		switch {
+		case slices.ContainsFunc(s.unsent, func(held notifyv1.Notification) bool { return held.ID == w.ID }):
+		case len(s.unsent) >= maxUnsentWarnings:
+			dropped++
+		default:
+			s.unsent = append(s.unsent, w)
+		}
+	}
+	if dropped > 0 {
+		log.Error("Budget warnings dropped: too many are waiting to be sent", "dropped", dropped)
+	}
+}
+
+// sendHeldWarnings tries again the warnings that could not be queued.
+func (s *BudgetWarningService) sendHeldWarnings(ctx context.Context) {
+	publish := s.publisher()
+	if publish == nil {
+		return
+	}
+	s.warnMu.Lock()
+	held := s.unsent
+	s.unsent = nil
+	s.warnMu.Unlock()
+	var failed []notifyv1.Notification
+	var failure error
+	for _, w := range held {
+		if err := publish(ctx, nil, w); err != nil {
+			failed = append(failed, w)
+			failure = err
+		}
+	}
+	if len(failed) > 0 {
+		slog.Error("Failed to queue budget warnings again", "warnings", len(failed), "error", failure)
+		s.holdWarnings(failed, slog.Default())
+	}
 }
 
 // writeIsolating writes rows with write. When a write fails for its data, the batch is halved until

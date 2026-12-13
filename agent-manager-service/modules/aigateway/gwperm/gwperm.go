@@ -36,6 +36,7 @@ const (
 	AgentUpdate     = "agent:update"
 	AgentDelete     = "agent:delete"
 	EnvironmentRead = "environment:read"
+	EventsRead      = "events:read"
 )
 
 // The core's predefined roles, which RoleGrants gives the module's permissions to.

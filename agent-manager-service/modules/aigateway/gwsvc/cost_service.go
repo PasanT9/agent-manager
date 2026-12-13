@@ -130,11 +130,10 @@ type costService struct {
 	pendingMu sync.Mutex
 	pending   map[string]heldCosts
 
-	// keptFrom is, per organization, the first kept month this replica has already
-	// deleted the older ones before: the delete runs once when a new month starts, on the
-	// organization's first write in it, not on a schedule.
-	mu       sync.Mutex
-	keptFrom map[string]time.Time
+	// sweptFrom is the first kept month every organization's older months were last deleted
+	// before: the flush does it once per new first month.
+	mu        sync.Mutex
+	sweptFrom time.Time
 }
 
 // costRowID names one source's total for one combination of values in one month.
@@ -148,7 +147,7 @@ type heldCosts map[costRowID]gwmodels.CostUsage
 
 // NewCostService creates a CostService.
 func NewCostService(repo gwrepo.CostUsageRepository) CostService {
-	return &costService{repo: repo, now: time.Now, pending: map[string]heldCosts{}, keptFrom: map[string]time.Time{}}
+	return &costService{repo: repo, now: time.Now, pending: map[string]heldCosts{}}
 }
 
 func (s *costService) HoldCostReport(ouID string, payload json.RawMessage) {
@@ -212,6 +211,31 @@ func (s *costService) WriteCostTotals(ctx context.Context) {
 	for ouID, held := range pending {
 		s.write(ctx, ouID, slices.Collect(maps.Values(held)))
 	}
+	s.dropOldMonthsOfAllOrgs(ctx, costFirstMonth(s.now()))
+}
+
+// dropOldMonthsOfAllOrgs deletes every organization's months before first, once per new first
+// month. A failure is tried again with the next flush.
+func (s *costService) dropOldMonthsOfAllOrgs(ctx context.Context, first time.Time) {
+	s.mu.Lock()
+	done := s.sweptFrom.Equal(first)
+	s.mu.Unlock()
+	if done {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, costWriteTimeout)
+	defer cancel()
+	deleted, err := s.repo.DeleteBeforeAllOrgs(ctx, first)
+	if err != nil {
+		slog.Error("Failed to delete cost usage older than the kept months", "error", err)
+		return
+	}
+	s.mu.Lock()
+	s.sweptFrom = first
+	s.mu.Unlock()
+	if deleted > 0 {
+		slog.Info("Deleted cost usage older than the kept months", "rows", deleted)
+	}
 }
 
 // write stores an organization's totals. Those the database could not take because it could
@@ -234,9 +258,7 @@ func (s *costService) write(ctx context.Context, ouID string, rows []gwmodels.Co
 	if len(left) > 0 {
 		slog.Error("Failed to record cost usage", "orgId", ouID, "rows", len(left), "error", failure)
 		s.hold(ouID, left)
-		return
 	}
-	s.dropOldMonths(ctx, ouID, costFirstMonth(s.now()))
 }
 
 // printable reports whether s has only printable characters.
@@ -279,28 +301,6 @@ func parseCostRow(ouID string, raw json.RawMessage) (gwmodels.CostUsage, error) 
 		return gwmodels.CostUsage{}, err
 	}
 	return costRow(ouID, c)
-}
-
-// dropOldMonths deletes the organization's months before first, once per new first month:
-// when a month starts, the oldest kept one goes. A failure is tried again with the next write.
-func (s *costService) dropOldMonths(ctx context.Context, ouID string, first time.Time) {
-	s.mu.Lock()
-	done := s.keptFrom[ouID].Equal(first)
-	s.mu.Unlock()
-	if done {
-		return
-	}
-	deleted, err := s.repo.DeleteBefore(ctx, ouID, first)
-	if err != nil {
-		slog.Error("Failed to delete cost usage older than the kept months", "orgId", ouID, "error", err)
-		return
-	}
-	s.mu.Lock()
-	s.keptFrom[ouID] = first
-	s.mu.Unlock()
-	if deleted > 0 {
-		slog.Info("Deleted cost usage older than the kept months", "orgId", ouID, "rows", deleted)
-	}
 }
 
 // checkCostSource validates the source of a cost row: 1 to 64 printable characters.

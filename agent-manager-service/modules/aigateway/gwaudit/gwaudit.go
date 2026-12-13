@@ -226,6 +226,8 @@ func withDetails(actions []modkit.AuditAction) []modkit.AuditAction {
 		// A gateway sending its model price file: the models it listed and the ones added.
 		"gateway:push_pricing": {"modelCount": "count", "addedCount": "count"},
 		"budget:delete":        {"budgetName": "name"},
+		// An import: the budgets it created and the ones it updated.
+		"budget:import": {"createdCount": "count", "updatedCount": "count"},
 
 		"agent_config:update": {
 			"configName": "name", "configType": "enum", "agentName": "name", "updatedFields": "name-list",

@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wso2/agent-manager/agent-manager-service/modkit"
 	"github.com/wso2/agent-manager/agent-manager-service/modules/aigateway/gwerr"
 	"github.com/wso2/agent-manager/agent-manager-service/modules/aigateway/gwmodels"
 	"github.com/wso2/agent-manager/agent-manager-service/modules/aigateway/gwrepo"
@@ -214,6 +215,9 @@ func (s *budgetService) Import(ctx context.Context, ouID, createdBy string, file
 		if len(row.errs) > 0 {
 			continue
 		}
+		if err := s.requireImportChannelAccess(ctx, ouID, row); err != nil {
+			return nil, err
+		}
 		budget, err := s.prepareBudgetWith(ctx, ouID, createdBy, row.req, orgHandle)
 		var be *BudgetError
 		switch {
@@ -257,6 +261,8 @@ func (s *budgetService) Import(ctx context.Context, ouID, createdBy string, file
 		return importResult(rows, dryRun), nil
 	}
 	result.Applied = true
+	modkit.AuditDetail(ctx, "createdCount", len(creates))
+	modkit.AuditDetail(ctx, "updatedCount", len(updates))
 	for _, b := range creates {
 		s.gateways.SendBudget(ctx, b, true)
 	}
@@ -264,6 +270,25 @@ func (s *budgetService) Import(ctx context.Context, ouID, createdBy string, file
 		s.gateways.SendBudget(ctx, b, false)
 	}
 	return result, nil
+}
+
+// requireImportChannelAccess is requireChannelAccess for a row: a budget the file would
+// create has no channels yet, one it would update has the ones it holds now. The budget is
+// read only for a caller without events:read and a row that names channels.
+func (s *budgetService) requireImportChannelAccess(ctx context.Context, ouID string, row *importRow) error {
+	next := row.req.Warnings
+	if next == nil || len(next.Channels) == 0 || s.canNameChannels(ctx) {
+		return nil
+	}
+	var current *gwmodels.BudgetWarnings
+	existing, err := s.budgetRepo.Get(ctx, ouID, row.name)
+	switch {
+	case err == nil:
+		current = existing.Configuration.Warnings
+	case !errors.Is(err, gwerr.ErrBudgetNotFound):
+		return err
+	}
+	return s.requireChannelAccess(ctx, current, next)
 }
 
 // readBudgetCSV reads the header and the rows, refusing a file that cannot be read as a
